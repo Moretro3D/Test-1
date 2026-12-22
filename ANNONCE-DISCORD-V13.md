@@ -4,7 +4,7 @@
 
 🎒 **Expéditions et captures** — Des Super Balls, Hyper Balls et Master Balls peuvent tomber en bonus. Le sélecteur indique ton stock et tes chances de capture. Sans Ball bonus, la Poké Ball se lance directement. Le blocage du sélecteur a été corrigé, et les Balls ont une taille uniforme à l’écran.
 
-✨ **Collection** — Un Shinydex séparé avec les miniatures Shiny en couleur. Les captures de légendaires sont maintenant possibles et tu peux choisir de faire évoluer ton Pokémon ou de garder sa forme actuelle.
+✨ **Collection** — Le Shinydex affiche les Shiny dès leur première rencontre, même s’ils s’enfuient. Les captures de légendaires sont maintenant possibles et tu peux choisir de faire évoluer ton Pokémon ou de garder sa forme actuelle.
 
 🎮 **Confort de jeu** — Volume réglable au doigt, récupération d’énergie plus rapide pendant le sommeil, mini-jeu de course retravaillé et radar des biomes plus discret. Les plateformes de combat et la position de la Ball pendant la capture ont été ajustées.
 
