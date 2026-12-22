@@ -1,9 +1,9 @@
 @echo off
 setlocal EnableExtensions
-title PokeTama V12 - Firmware et page officielle
+title PokeTama V13 - Firmware et page officielle
 cd /d "%~dp0"
 
-echo PokeTama V12 - FIRMWARE + PAGE + IMPORTATEUR USB
+echo PokeTama V13 - FIRMWARE + PAGE + IMPORTATEUR USB
 echo Depot officiel : Moretro3D/Test-1
 echo.
 where git >nul 2>nul
@@ -12,9 +12,6 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-set "POKETAMA_SAFE_DIR=%CD:\=/%"
-git config --global --add safe.directory "%POKETAMA_SAFE_DIR%"
-if errorlevel 1 goto :connexion
 if not exist ".git\HEAD" git init
 git -c safe.directory="%CD%" branch -M main
 git -c safe.directory="%CD%" config user.name >nul 2>nul || git -c safe.directory="%CD%" config user.name "Moretro3D"
@@ -33,22 +30,34 @@ rem cette mise a jour : conserver strictement la copie deja publiee.
 git -c safe.directory="%CD%" checkout origin/main -- web/sprites.pak
 if errorlevel 1 goto :connexion
 
-echo Preparation simultanee du firmware et de la page officielle V12...
+echo Preparation simultanee du firmware et de la page officielle V13...
 git -c safe.directory="%CD%" add -A
 git -c safe.directory="%CD%" diff --cached --quiet
 if errorlevel 1 (
-  git -c safe.directory="%CD%" commit -m "PokeTama V12 correctif course 1.50.8"
+  git -c safe.directory="%CD%" commit -m "PokeTama V13 arenes Johto 1.51.5"
   if errorlevel 1 goto :connexion
 )
 
-echo Envoi officiel de la V12 sans effacement ni force push...
+echo Envoi officiel de la V13 sans effacement ni force push...
 git -c safe.directory="%CD%" -c http.sslBackend=openssl push -u origin main
-if errorlevel 1 goto :connexion
+if errorlevel 1 (
+  echo Le depot a change pendant la preparation. Nouvelle tentative securisee...
+  git -c safe.directory="%CD%" -c http.sslBackend=openssl fetch origin main
+  if errorlevel 1 goto :connexion
+  git -c safe.directory="%CD%" rebase origin/main
+  if errorlevel 1 goto :rebase
+  git -c safe.directory="%CD%" -c http.sslBackend=openssl push -u origin main
+  if errorlevel 1 goto :connexion
+)
 echo.
 echo TERMINE : firmware et page officielle sont envoyes ensemble sur Test-1.
 echo Ouvre https://github.com/Moretro3D/Test-1/actions pour suivre leur publication.
 pause
 exit /b 0
+
+:rebase
+git -c safe.directory="%CD%" rebase --abort >nul 2>nul
+goto :connexion
 
 :connexion
 echo.

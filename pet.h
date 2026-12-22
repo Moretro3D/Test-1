@@ -154,6 +154,9 @@ public:
   // utilise une cle NVS dediee afin de rester compatible avec toutes les
   // sauvegardes PokeTama anterieures.
   uint8_t kantoBadges = 0;
+  // Badges de Johto, conserves dans une cle separee pour que l'ajout de la
+  // seconde ligue ne modifie jamais la progression Kanto existante.
+  uint8_t johtoBadges = 0;
   uint8_t collectionFrame = 0;  // 0=Basis, weitere Rahmen ueber Dex-Meilensteine
   uint8_t boxBackground = 0;    // fond pixel-art sélectionné pour la Boîte (0..15)
   // Deux équipes favorites globales. Les numéros Dex sont conservés dans des
@@ -166,6 +169,16 @@ public:
   uint8_t dailyGoalProgress[DAILY_GOAL_COUNT] = { 0, 0, 0 };
   uint8_t dailyGoalDone = 0;
   uint8_t itemCounts[EXP_ITEM_COUNT] = { 0 };
+  uint8_t captureBalls[3] = {0,0,0};
+  uint8_t expeditionBonusBall = 0;
+  uint8_t lastClaimBall = 0;
+#ifdef POKETAMA_TEST_MENU
+  bool testSession = false;
+#endif
+  static uint8_t boostedCatchChance(uint8_t chance, uint8_t ball);
+  bool throwCaptureBall(uint8_t ball, int16_t dex, bool shiny, uint8_t chance, uint8_t roll, bool respect, bool deferSave = false);
+  bool captureSavePending = false;
+  void flushCaptureSave();
   uint32_t expeditionEndEpoch = 0;
   uint8_t expeditionRewardItem = EXP_ITEM_NONE;
   bool saveLoadedFromNvs = false;
@@ -235,7 +248,7 @@ public:
     return 1.0f - (float)left / (float)EVOLVE_ANIM_MS;
   }
   bool canEvolveNow() const;  // condiciones de evolucion cumplidas (lista)
-  void evolve();              // dispara la transformacion (la llama un toque del usuario)
+  void evolve();              // déclenche la transformation après confirmation tactile
   bool wantEvolveButton() const { return canEvolveNow() && level() > evoDeclinedLv; }
   void declineEvolve() { evoDeclinedLv = level(); }              // re-ofrece al subir de nivel
   // Premier demarrage : uniquement les neuf starters 1G/2G/3G.
@@ -312,6 +325,8 @@ public:
   bool tryRespectCatchWild(int16_t wildDex, uint8_t wildLevel, uint8_t petLevel, uint8_t luckRoll, bool wildShiny = false);
   bool hasKantoBadge(uint8_t index) const { return index < 8 && (kantoBadges & (1U << index)); }
   void awardKantoBadge(uint8_t index);
+  bool hasJohtoBadge(uint8_t index) const { return index < 8 && (johtoBadges & (1U << index)); }
+  void awardJohtoBadge(uint8_t index);
   bool lineHasUnregistered(int16_t base) const;
   uint8_t eggRarity() const;       // rareza del huevo actual (sin revelar especie)
   int16_t pickEggSpecies();        // publica para poder simular tiradas (EGGS)
@@ -351,6 +366,7 @@ public:
   uint16_t storedProfileCount();
 
 private:
+  bool captureSaveBatch = false;
   Preferences prefs;
   uint32_t lastTick = 0;
   uint32_t eatUntil = 0;
@@ -388,7 +404,7 @@ private:
   bool persistActiveSpecies();
   bool persistCollection();
   bool saveSdBackup();
-  void save();
+  void save(bool backup = true);
   void load();
   static uint8_t clamp100(int v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
 };

@@ -229,24 +229,21 @@ void Pet::syncClock(uint32_t nowEpoch) {
       continue;
     }
     if (sleeping) {  // repos long : les besoins restent stables pendant la nuit
-      if (ageMinutes % 5 == 0) energy = clamp100(energy + 3);
+      if (ageMinutes % 4 == 0) energy = clamp100(energy + 3);
       if (ageMinutes % 10 == 0) {
-        fullness = dropTo(fullness, 1, 30);
-        joy = dropTo(joy, 1, 35);
+        uint8_t oldFullness=fullness; fullness = dropTo(fullness, 1, 30);
+        if((oldFullness+24)/25 != (fullness+24)/25 && poops<3) poops++;
+        joy = dropTo(joy, 1 + poops, 35);
       }
       if (ageMinutes % 15 == 0) hygiene = dropTo(hygiene, 1, 45);
       continue;
     }
-    if (ageMinutes % 5 == 0) fullness = dropTo(fullness, 1, 15);
+    if (ageMinutes % 5 == 0) { uint8_t oldFullness=fullness; fullness=dropTo(fullness,1,15); if((oldFullness+24)/25!=(fullness+24)/25 && poops<3) poops++; }
     if (ageMinutes % 6 == 0) energy = dropTo(energy, 1, 15);
     if (ageMinutes % 6 == 0) hygiene = dropTo(hygiene, 1, 15);
-    if (ageMinutes % 6 == 0) joy = dropTo(joy, 1, 15);
+    if (ageMinutes % 6 == 0) joy = dropTo(joy, 1 + poops, 15);
   }
   if (!isEgg()) {
-    if (!sleeping) {  // durmiendo no ensucia
-      uint8_t p = poops + mins / 240;
-      poops = p > 3 ? 3 : p;
-    }
     // Le niveau gagné hors ligne est traité au retour dans la boucle principale,
     // avec une animation par étape pour préserver les chaînes d'évolution.
   }
@@ -280,11 +277,12 @@ void Pet::tick() {
   // heures. Le joueur n'est plus oblige de revenir toutes les quelques minutes.
   // El peso aun se quema; la racha de buen cuidado (goodTicks) queda en pausa.
   if (sleeping) {
-    if (ageMinutes % 5 == 0) energy = clamp100(energy + 3);
+    if (ageMinutes % 4 == 0) energy = clamp100(energy + 3);
     if (weight > 0 && ageMinutes % 3 == 0) weight--;
     if (ageMinutes % 10 == 0) {
-      fullness = dropTo(fullness, 1, 30);
-      joy = dropTo(joy, 1, 35);
+      uint8_t oldFullness=fullness; fullness = dropTo(fullness, 1, 30);
+      if((oldFullness+24)/25 != (fullness+24)/25 && poops<3) poops++;
+      joy = dropTo(joy, 1 + poops, 35);
     }
     if (ageMinutes % 15 == 0) hygiene = dropTo(hygiene, 1, 45);
     checkMedals();  // aun puede cruzar un nivel por edad mientras duerme
@@ -294,9 +292,8 @@ void Pet::tick() {
 
   if (ageMinutes % MINUTES_PER_LEVEL == 0) sfxPlay(SFX_LEVEL);  // subio de nivel (despierto)
 
-  if (ageMinutes % 5 == 0) fullness = dropTo(fullness, 1, 0);
+  if (ageMinutes % 5 == 0) { uint8_t oldFullness=fullness; fullness=dropTo(fullness,1,0); if((oldFullness+24)/25!=(fullness+24)/25 && poops<3) poops++; }
   if (ageMinutes % 6 == 0) energy = dropTo(energy, 1, 0);
-  if (fullness > 40 && poops < 3 && ageMinutes % 5 == 0 && random(100) < 12) poops++;
 
   if (ageMinutes % 6 == 0) hygiene = dropTo(hygiene, 1, 0);
   if (poops && ageMinutes % (10 - 2 * poops) == 0) hygiene = dropTo(hygiene, 1, 0);
@@ -314,7 +311,7 @@ void Pet::tick() {
     goodTicks = 0;
   }
 
-  if (ageMinutes % 6 == 0) joy = dropTo(joy, 1, 0);
+  if (ageMinutes % 6 == 0) joy = dropTo(joy, 1 + poops, 0);
   if (ageMinutes % 4 == 0 && (fullness < 30 || hygiene < 30))
     joy = dropTo(joy, 1, 0);
 
@@ -664,16 +661,17 @@ void Pet::registerCaught(int16_t dex, bool caughtShiny) {
 uint8_t Pet::catchChanceForWild(int16_t wildDex, uint8_t wildLevel, uint8_t petLevel, bool closeWin) const {
   if (wildDex < 1 || wildDex > DEX_COUNT) return 0;
   const DexEntry &wild = DEX_TBL[wildDex];
-  if (wild.rarity == R_LEGENDARIO) return 0;
-  int chance = wild.rarity == R_RARO ? 28 : 55;
+  const bool legendary = wild.rarity == R_LEGENDARIO;
+  int chance = legendary ? 14 : (wild.rarity == R_RARO ? 28 : 55);
   int levelGap = (int)wildLevel - (int)(petLevel ? petLevel : 1);
-  if (levelGap > 0) chance -= levelGap * 4;
-  else if (levelGap < 0) chance += (-levelGap) * 2;
+  if (levelGap > 0) chance -= levelGap * (legendary ? 2 : 4);
+  else if (levelGap < 0) chance += (-levelGap) * (legendary ? 1 : 2);
   if (closeWin) chance += 8;
   chance += bond / 20;
+  if (legendary && chance > 30) chance = 30;
   if (wild.rarity == R_RARO && chance > 60) chance = 60;
   if (chance > 75) chance = 75;
-  if (chance < 10) chance = 10;
+  if (chance < (legendary ? 6 : 10)) chance = legendary ? 6 : 10;
   return (uint8_t)chance;
 }
 
@@ -684,6 +682,31 @@ uint8_t Pet::respectCatchChanceForWild(int16_t wildDex, uint8_t wildLevel, uint8
   if (chance < 5) chance = 5;
   if (chance > 25) chance = 25;
   return chance;
+}
+
+uint8_t Pet::boostedCatchChance(uint8_t chance, uint8_t ball) {
+  if (!chance || ball>3) return 0;
+  if (ball==3) return 100;
+  unsigned value=ball==2 ? chance*2U : ball==1 ? chance*3U/2U : chance;
+  return value>100 ? 100 : value;
+}
+
+bool Pet::throwCaptureBall(uint8_t ball, int16_t dex, bool shiny, uint8_t chance, uint8_t roll, bool respect, bool deferSave) {
+  uint8_t odds=boostedCatchChance(chance,ball);
+  if (!odds || dex<1 || dex>DEX_COUNT || (ball && !captureBalls[ball-1])) return false;
+  if (ball) --captureBalls[ball-1];
+  bool caught=roll%100<odds;
+  if (caught) {
+    captureSaveBatch=true;
+    registerCaught(dex,shiny);
+    if (!respect) { joy=clamp100((int)joy+4); addBond(1); }
+    captureSaveBatch=false;
+  }
+  if (ball || caught) {
+    if (deferSave) captureSavePending=true;
+    else save();
+  }
+  return caught;
 }
 
 bool Pet::tryCatchWild(int16_t wildDex, uint8_t wildLevel, uint8_t petLevel, bool closeWin, uint8_t luckRoll, bool wildShiny) {
@@ -923,6 +946,7 @@ uint8_t Pet::applyRunnerResult(uint8_t score) {
   int burn = (int)weight - score;
   weight = burn > 0 ? burn : 0;
   if (score >= 4) heartUntil = millis() + HEART_MS;
+  if (score > gameHi) gameHi = score;
   addBond(1);
   registerCare();
   noteDailyGoal(DAILY_GOAL_PLAY, 1);
@@ -1094,6 +1118,14 @@ void Pet::awardKantoBadge(uint8_t index) {
   save();
 }
 
+void Pet::awardJohtoBadge(uint8_t index) {
+  if (index >= 8) return;
+  uint8_t bit = (uint8_t)(1U << index);
+  if (johtoBadges & bit) return;
+  johtoBadges |= bit;
+  save();
+}
+
 uint8_t Pet::expeditionEnergyCost(uint8_t minutes) {
   if (minutes == 15) return 12;
   if (minutes == 30) return 20;
@@ -1159,6 +1191,11 @@ bool Pet::startExpedition(uint8_t minutes, uint32_t nowEpoch, uint8_t luckRoll, 
   energy -= cost;
   expeditionEndEpoch = nowEpoch + (uint32_t)minutes * 60UL;
   expeditionRewardItem = reward;
+  // Second jet, independant du lot ordinaire; la Master Ball est un bonus a 1%.
+  uint8_t bonusRoll=(uint8_t)random(100);
+  expeditionBonusBall = minutes==60 && bonusRoll==0 ? 3 :
+    (minutes>=30 && bonusRoll< (minutes==60?22:12) ? 2 :
+    (bonusRoll<(minutes==15?16:36) ? 1 : 0));
   save();
   return true;
 }
@@ -1168,6 +1205,13 @@ ExpeditionItem Pet::claimExpedition(uint32_t nowEpoch) {
       !canReceiveExpeditionItem((ExpeditionItem)expeditionRewardItem)) return EXP_ITEM_NONE;
   ExpeditionItem reward = (ExpeditionItem)expeditionRewardItem;
   itemCounts[reward]++;
+  lastClaimBall=0;
+  if (expeditionBonusBall>=1 && expeditionBonusBall<=3 &&
+      captureBalls[expeditionBonusBall-1]<99) {
+    ++captureBalls[expeditionBonusBall-1];
+    lastClaimBall=expeditionBonusBall;
+  }
+  expeditionBonusBall=0;
   expeditionEndEpoch = 0;
   expeditionRewardItem = EXP_ITEM_NONE;
   save();
@@ -1260,6 +1304,9 @@ bool Pet::hasStoredProfile(int16_t dex) {
 }
 
 void Pet::removeStoredProfile(int16_t dex) {
+#ifdef POKETAMA_TEST_MENU
+  if (testSession) return;
+#endif
   if (dex < 1 || dex > DEX_COUNT) return;
   char key[8];
   petProfileKey(dex, key, sizeof(key));
@@ -1286,6 +1333,9 @@ void Pet::compactStoredProfiles() {
 }
 
 bool Pet::persistActiveSpecies() {
+#ifdef POKETAMA_TEST_MENU
+  if (testSession) return true;
+#endif
   if (prefs.putShort("dexn", speciesId) == sizeof(int16_t)) return true;
 
   // Les anciennes versions pouvaient remplir la NVS avec des centaines de
@@ -1300,6 +1350,9 @@ bool Pet::persistActiveSpecies() {
 }
 
 bool Pet::persistCollection() {
+#ifdef POKETAMA_TEST_MENU
+  if (testSession) return true;
+#endif
   auto writeCollection = [this]() {
     bool regOk = prefs.putBytes("dexreg", dexReg, sizeof(dexReg)) == sizeof(dexReg);
     bool caughtOk = prefs.putBytes("dexcgt", dexCaught, sizeof(dexCaught)) == sizeof(dexCaught);
@@ -1316,6 +1369,9 @@ bool Pet::persistCollection() {
 }
 
 void Pet::repairCaughtProfiles() {
+#ifdef POKETAMA_TEST_MENU
+  if (testSession) return;
+#endif
   bool caughtChanged = false;
   bool registeredChanged = false;
 
@@ -1346,6 +1402,9 @@ void Pet::repairCaughtProfiles() {
   if (registeredChanged) prefs.putBytes("dexreg", dexReg, sizeof(dexReg));
 }
 void Pet::saveActiveProfile() {
+#ifdef POKETAMA_TEST_MENU
+  if (testSession) return;
+#endif
   if (speciesId < 1 || speciesId > DEX_COUNT) return;
   if (!hasStoredProfile(speciesId) && storedProfileCount() >= STORED_PROFILE_LIMIT) {
     for (int16_t dex = 1; dex <= DEX_COUNT; dex++) {
@@ -1424,7 +1483,19 @@ bool Pet::switchToCaught(int16_t dex) {
   return true;
 }
 
-void Pet::save() {
+void Pet::flushCaptureSave() {
+  if (!captureSavePending) return;
+  Serial.println("[CAPTURE] NVS begin");
+  save(false);
+  Serial.println("[CAPTURE] NVS end; SD backup deferred");
+}
+
+void Pet::save(bool backup) {
+#ifdef POKETAMA_TEST_MENU
+  if (testSession) { captureSavePending=false; return; }
+#endif
+  if (captureSaveBatch) return;
+  captureSavePending=false;
   const bool activeSaved = persistActiveSpecies();
   const bool collectionSaved = persistCollection();
   saveActiveProfile();
@@ -1473,6 +1544,7 @@ void Pet::save() {
   prefs.putUShort("bstk", battleStreak);
   prefs.putUShort("bbstk", bestBattleStreak);
   prefs.putUChar("kbadge", kantoBadges);
+  prefs.putUChar("jbadge", johtoBadges);
   prefs.putUChar("cfrm", collectionFrame);
   prefs.putUChar("boxbg", boxBackground);
   prefs.putBytes("boxfav1", boxFavorites[0], sizeof(boxFavorites[0]));
@@ -1486,10 +1558,12 @@ void Pet::save() {
   prefs.putBytes("items", itemCounts, sizeof(itemCounts));
   prefs.putUInt("exend", expeditionEndEpoch);
   prefs.putUChar("exrwd", expeditionRewardItem);
+  prefs.putBytes("capballs",captureBalls,sizeof(captureBalls));
+  prefs.putUChar("exball",expeditionBonusBall);
   prefs.putString("nick", nick);
   saveSequence++;
   prefs.putUInt("svseq", saveSequence);
-  saveSdBackup();
+  if (backup) saveSdBackup();
 }
 
 static void loadCompatBitmap(Preferences &prefs, const char *key, uint8_t *dst, size_t dstLen) {
@@ -1564,6 +1638,7 @@ void Pet::load() {
   battleStreak = prefs.getUShort("bstk", 0);
   bestBattleStreak = prefs.getUShort("bbstk", 0);
   kantoBadges = prefs.getUChar("kbadge", 0);
+  johtoBadges = prefs.getUChar("jbadge", 0);
   collectionFrame = prefs.getUChar("cfrm", 0);
   if (collectionFrame >= unlockedCollectionFrameCount()) collectionFrame = 0;
   boxBackground = prefs.getUChar("boxbg", 0);
@@ -1605,6 +1680,9 @@ void Pet::load() {
     if (itemCounts[i] > EXP_ITEM_MAX) itemCounts[i] = EXP_ITEM_MAX;
   expeditionEndEpoch = prefs.getUInt("exend", 0);
   expeditionRewardItem = prefs.getUChar("exrwd", EXP_ITEM_NONE);
+  memset(captureBalls,0,sizeof(captureBalls));
+  prefs.getBytes("capballs",captureBalls,sizeof(captureBalls));
+  expeditionBonusBall=prefs.getUChar("exball",0);
   if (expeditionEndEpoch == 0 || expeditionRewardItem >= EXP_ITEM_COUNT) {
     expeditionEndEpoch = 0;
     expeditionRewardItem = EXP_ITEM_NONE;
@@ -1639,6 +1717,9 @@ void Pet::load() {
 }
 
 void Pet::factoryReset() {
+#ifdef POKETAMA_TEST_MENU
+  if (testSession) return;
+#endif
   prefs.clear();
   saveSequence = 0;
 #ifdef ARDUINO
@@ -1654,6 +1735,9 @@ void Pet::factoryReset() {
 }
 
 bool Pet::saveSdBackup() {
+#ifdef POKETAMA_TEST_MENU
+  if (testSession) return false;
+#endif
 #ifndef ARDUINO
   return false;
 #else
@@ -1720,6 +1804,9 @@ bool Pet::saveSdBackup() {
 }
 
 void Pet::syncSdSave() {
+#ifdef POKETAMA_TEST_MENU
+  if (testSession) return;
+#endif
 #ifdef ARDUINO
   if (!sdReady) return;
   // Migration transparente des profils des anciennes versions : tout profil
@@ -1789,3 +1876,4 @@ void Pet::syncSdSave() {
                 (unsigned long)saveSequence,(unsigned)caughtCount());
 #endif
 }
+

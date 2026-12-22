@@ -9,7 +9,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 FQBN="esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB"
-VERSION="1.50.8-moretro3d-v12-runner-display-fix"
+VERSION="1.51.5-moretro3d-v13"
 
 echo "Préparation du sketch TamaPoke..."
 python3 "$ROOT/tools/audit_no_personal_save.py"
@@ -18,9 +18,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 SKETCH="$TMP/TamaPoke"
 BUILD="$TMP/build"
-CACHE="${HOME}/.cache/arduino/poketama-build"
 mkdir -p "$SKETCH" "$BUILD" "$ROOT/web/firmware"
-mkdir -p "$CACHE"
 
 # Arduino exige que le fichier .ino principal porte le même nom que
 # le dossier du sketch. On copie donc toutes les sources dans TamaPoke/.
@@ -29,10 +27,14 @@ cp "$ROOT"/*.cpp "$SKETCH/" 2>/dev/null || true
 cp "$ROOT"/*.h   "$SKETCH/" 2>/dev/null || true
 
 echo "Compilation..."
+TEST_FLAGS=()
+if [[ "${GITHUB_REPOSITORY:-}" == "Moretro3D/Test-2" ]]; then
+  TEST_FLAGS+=(--build-property 'compiler.cpp.extra_flags=-DPOKETAMA_TEST_MENU=1')
+fi
 arduino-cli compile \
+  "${TEST_FLAGS[@]}" \
   --fqbn "$FQBN" \
   --build-path "$BUILD" \
-  --build-cache-path "$CACHE" \
   "$SKETCH"
 
 echo "Copie des binaires pour le Web Flasher..."
@@ -71,7 +73,7 @@ python3 "$ROOT/tools/audit_386_assets.py"
 echo "Audit intégral des évolutions #001-386..."
 python3 "$ROOT/tools/audit_evolutions.py"
 
-echo "Audit final V12 interface + combat + habitats..."
-python3 "$ROOT/tools/audit_final_v12.py"
+echo "Audit final V13 interface + combat + habitats..."
+python3 "$ROOT/tools/audit_final_v13.py"
 
 echo "BUILD TERMINE"

@@ -1,9 +1,9 @@
 @echo off
 setlocal EnableExtensions
-title PokeTama V12 - Envoi vers Test-2
+title PokeTama V13 - Envoi vers Test-2
 cd /d "%~dp0"
 
-echo PokeTama V12 - envoi vers Moretro3D/Test-2
+echo PokeTama V13 - envoi vers Moretro3D/Test-2
 echo.
 where git >nul 2>nul
 if errorlevel 1 (
@@ -11,9 +11,6 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-set "POKETAMA_SAFE_DIR=%CD:\=/%"
-git config --global --add safe.directory "%POKETAMA_SAFE_DIR%"
-if errorlevel 1 goto :connexion
 if not exist ".git\HEAD" git init
 git -c safe.directory="%CD%" branch -M main
 git -c safe.directory="%CD%" config user.name >nul 2>nul || git -c safe.directory="%CD%" config user.name "Moretro3D"
@@ -32,22 +29,34 @@ rem cette mise a jour : conserver strictement la copie deja publiee.
 git -c safe.directory="%CD%" checkout origin/main -- web/sprites.pak
 if errorlevel 1 goto :connexion
 
-echo Preparation des fichiers V12...
+echo Preparation des fichiers V13...
 git -c safe.directory="%CD%" add -A
 git -c safe.directory="%CD%" diff --cached --quiet
 if errorlevel 1 (
-  git -c safe.directory="%CD%" commit -m "PokeTama V12 correctif course 1.50.8"
+  git -c safe.directory="%CD%" commit -m "PokeTama V13 arenes Johto 1.51.5"
   if errorlevel 1 goto :connexion
 )
 
-echo Envoi de la V12 sans effacement ni force push...
+echo Envoi de la V13 sans effacement ni force push...
 git -c safe.directory="%CD%" -c http.sslBackend=openssl push -u origin main
-if errorlevel 1 goto :connexion
+if errorlevel 1 (
+  echo Le depot a change pendant la preparation. Nouvelle tentative securisee...
+  git -c safe.directory="%CD%" -c http.sslBackend=openssl fetch origin main
+  if errorlevel 1 goto :connexion
+  git -c safe.directory="%CD%" rebase origin/main
+  if errorlevel 1 goto :rebase
+  git -c safe.directory="%CD%" -c http.sslBackend=openssl push -u origin main
+  if errorlevel 1 goto :connexion
+)
 echo.
 echo TERMINE : ouvre https://github.com/Moretro3D/Test-2/actions
 echo Quand l'action est verte, lance OUVRIR_WEB_FLASHER_TEST_2.bat.
 pause
 exit /b 0
+
+:rebase
+git -c safe.directory="%CD%" rebase --abort >nul 2>nul
+goto :connexion
 
 :connexion
 echo.

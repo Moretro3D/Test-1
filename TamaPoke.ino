@@ -27,12 +27,19 @@
 #include "battle.h"
 #include "brand_logo.h"
 #include "battle_ball_icon.h"
+#include "capture_bonus_ball_sprites.h"
 #include "battle_bases.h"
 #include "battle_ground_map.h"
 #include "box_backgrounds.h"
 #include "battle_sprite_layout.h"
 #include "kanto_leader_sprites.h"
 #include "kanto_badge_sprites.h"
+#include "kanto_badges_large.h"
+#include "kanto_canva_backgrounds.h"
+#include "johto_canva_backgrounds.h"
+#include "johto_badge_sprites.h"
+#include "johto_badges_large.h"
+#include "johto_leader_sprites.h"
 #include "home_gym_sprite.h"
 #include "home_habitat_sprites.h"
 #include "biome_thumbnails.h"
@@ -40,8 +47,16 @@
 
 // Version del firmware. Subir este numero en cada release (y manifest.json para
 // el instalador web). Se muestra en la pantalla de ajustes y por serie al arrancar.
-#define FW_VERSION "1.50.8-moretro3d-v12-runner-display-fix"
+#define FW_VERSION "1.51.5-moretro3d-v13"
 #define HELP_PAGE_COUNT 6
+#ifdef POKETAMA_TEST_MENU
+constexpr uint8_t HELP_VISIBLE_COUNT = HELP_PAGE_COUNT + 1;
+bool testPasswordInput=false;
+bool testPasswordRejected=false;
+bool testArenaUnlock=false;
+#else
+constexpr uint8_t HELP_VISIBLE_COUNT = HELP_PAGE_COUNT;
+#endif
 #define HELP_LINE_COUNT 6
 
 Arduino_DataBus *bus = new Arduino_ESP32QSPI(
@@ -62,6 +77,13 @@ void drawBrandLogo(int16_t x0, int16_t y0) {
 
 TouchDrvCST92xx touch;
 Pet pet;
+bool testArenasAvailable() {
+#ifdef POKETAMA_TEST_MENU
+  return pet.testSession && testArenaUnlock;
+#else
+  return false;
+#endif
+}
 
 // sprite animado de la SD para la especie actual (si existe el archivo)
 SdMon mon;          // sprite B/N (respaldo y minijuego si no hay PMD)
@@ -87,6 +109,7 @@ bool galleryOpen = false;
 bool galleryDirty = false;
 int galleryPage = 0;        // pages de 12 Pokemon, grille 4 x 3
 int16_t galleryDetail = 0;  // dex en vista detalle, 0 = rejilla
+bool shinyDexMode = false;  // Pokédex normal à gauche, Shinydex à droite
 bool galleryInfoOpen = false;
 
 bool screenOff = false;       // pulsacion corta del boton PWR
@@ -183,6 +206,11 @@ char battleMsg[28] = "";
 uint32_t battleAttackMenuUntil = 0;
 bool battleCatchOffered = false;
 bool battleCatchTried = false;
+bool battleBallPicker = false;
+bool battleMasterConfirm = false;
+uint8_t battleBallUsed = 0;
+uint8_t battleBallRoll = 0;
+const char *const CAPTURE_BALL_NAMES[]={"POKE BALL","SUPER BALL","HYPER BALL","MASTER BALL"};
 bool battleCatchDone = false;
 bool battleCatchSuccess = false;
 bool battleRespectCatch = false;
@@ -195,6 +223,7 @@ uint32_t battleShinyFxUntil = 0;
 uint8_t battlePlayerSex = 2, battleEnemySex = 2; // 0 mâle, 1 femelle, 2 sans sexe
 bool battleArena = false;
 uint8_t battleArenaIndex = 0;
+uint8_t battleArenaRegion = 0; // 0 Kanto, 1 Johto
 bool battleArenaBadgeWon = false;
 bool biomeSelectOpen = false;
 bool biomeDirty = true;
@@ -205,10 +234,19 @@ uint8_t biomeSearchLevel = 1;
 int8_t battleEnvironmentBiome = -1;
 bool biomeBattlePending = false;
 int8_t kantoArenaDetail = -1;
+int8_t arenaRequirementInfo = -1; // fiche expliquant pourquoi une arene est grisee
+uint8_t arenaRegion = 0; // onglet actuellement affiche
+constexpr int ARENA_FIGHT_X=166, ARENA_FIGHT_Y=302;
+constexpr int ARENA_FIGHT_W=134, ARENA_FIGHT_H=46;
 static const int16_t KANTO_LEADER_DEX[8] = { 95, 121, 26, 45, 110, 65, 59, 112 };
-static const uint8_t KANTO_LEADER_LEVEL[8] = { 12, 18, 24, 30, 36, 42, 48, 55 };
-static const uint8_t KANTO_REQUIRED_LEVEL[8] = { 10, 18, 25, 32, 40, 50, 60, 75 };
-static const uint8_t KANTO_REQUIRED_CAUGHT[8] = { 3, 8, 15, 25, 40, 60, 85, 110 };
+static const uint8_t KANTO_LEADER_LEVEL[8] = { 12, 20, 28, 36, 45, 54, 64, 76 };
+static const uint8_t KANTO_REQUIRED_LEVEL[8] = { 10, 18, 26, 34, 43, 52, 62, 75 };
+static const uint8_t KANTO_REQUIRED_CAUGHT[8] = { 3, 8, 15, 25, 40, 58, 82, 110 };
+// Albert, Hector, Blanche, Mortimer, Chuck, Jasmine, Fredo et Sandra.
+static const int16_t JOHTO_LEADER_DEX[8] = { 17, 123, 241, 94, 62, 208, 221, 230 };
+static const uint8_t JOHTO_LEADER_LEVEL[8] = { 58, 64, 70, 76, 82, 88, 94, 100 };
+static const uint8_t JOHTO_REQUIRED_LEVEL[8] = { 55, 61, 67, 73, 79, 85, 92, 100 };
+static const uint8_t JOHTO_REQUIRED_CAUGHT[8] = { 5, 12, 20, 30, 42, 56, 72, 90 };
 
 #define WILD_COOLDOWN_MS (20UL * 60UL * 1000UL)
 #define WILD_PROMPT_MS 20000UL
@@ -385,6 +423,7 @@ uint32_t choiceUntil = 0;   // se cierra solo a este millis
 int16_t tX0, tY0, tXl, tYl; // gesto en curso (inicio y ultima posicion)
 uint32_t tStart = 0;
 bool holdFired = false;
+bool volumeDrag = false;
 
 void markUiDirty() {
   uiDirty = true;
@@ -473,10 +512,10 @@ void setup() {
   gfx->setTextSize(3);
   // 9 caracteres x 6 px x taille 3 = 162 px : centre exact a x=152.
   gfx->setCursor(CX - 79, 326); gfx->print("Moretro3D");
-  // Version publique V12 : sept miniatures pixel-art reellement embarquees.
+  // Version publique V13 : sept miniatures pixel-art reellement embarquees.
   gfx->setTextColor(C565(0x61,0xda,0xf2));
   gfx->setTextSize(2);
-  gfx->setCursor(CX - 18, 366); gfx->print("V12");
+  gfx->setCursor(CX - 18, 366); gfx->print("V13");
   gfx->flush();
   panel->setBrightness(120);
 
@@ -522,6 +561,7 @@ void setup() {
   uint8_t audioTheme=(audioHour>=7 && audioHour<13) ? 0 : ((audioHour>=13 && audioHour<20) ? 1 : 2);
   audioPreloadMusic(audioTheme);  // réserve la PSRAM avant sprites/miniatures
   thumbs.load();
+  shinyThumbs.load("/mons/thumbs_shiny.bin");
 
   // Laisse profiter de l'ecran de marque 1,5 seconde supplementaire une fois
   // l'initialisation terminee. Le framebuffer reste stable : aucun flash noir.
@@ -663,17 +703,8 @@ void loop() {
   uint32_t loopStart = now;
   pet.update(now);
 
-  // Évolution automatique, y compris pour un ancien Pokémon déjà niveau 100.
-  // Une seule forme à la fois : la suivante attend la fin de l'animation.
-  if (!pet.evolving() && pet.canEvolveNow()) {
-    const int16_t oldSpecies = pet.speciesId;
-    evoPmd.unload();
-    pet.evolve();
-    evoPmd.load(oldSpecies, pet.shiny);
-    sdDirty = true;
-    markUiDirty();
-    lockTouchBrief();
-  }
+  // Au niveau requis, le bouton d'évolution laisse à nouveau le choix au
+  // joueur. Les anciennes conditions « spéciales » restent supprimées.
   handleTouch();
   handleSerial();
   ensureMon();
@@ -702,6 +733,9 @@ void loop() {
       battleCatchAnimPhase = elapsed < 650UL ? 1 : 2;
       // Laisse la Ball fermee assez longtemps pour que la capture soit lisible.
       if (elapsed >= 4000UL) {
+        // Une seule sauvegarde, apres le lancer et la secousse de la Ball.
+        battleCatchSuccess=pet.throwCaptureBall(battleBallUsed,battleDex,battleEnemyShiny,
+                                                battleCatchChance,battleBallRoll,battleRespectCatch,true);
         battleCatchAnimPhase = battleCatchSuccess ? 3 : 4;
         battleCatchDone = true;
         galleryDirty = true;
@@ -805,6 +839,7 @@ void loop() {
     lastRender = now;
     uint32_t rt0 = millis();
     render();
+    if (pet.captureSavePending) pet.flushCaptureSave();
     perfRenderLastMs = millis() - rt0;
     if (perfRenderLastMs > perfRenderMaxMs) perfRenderMaxMs = perfRenderLastMs;
     perfRenderCount++;
@@ -1032,6 +1067,12 @@ void handleTouch() {
     swallowGesture = (dimStage > 0) || screenOff;  // si estaba a oscuras, solo despierta
     screenOff = false;
     lastInteract = millis();
+    volumeDrag = !swallowGesture && clockOpen && settingsPage == 2 && y >= 174 && y <= 250 && x >= 58 && x <= 408;
+    if (volumeDrag) {
+      audioPreviewVolume((uint8_t)constrain((int32_t)(x - 76) * 100 / 314, 0, 100));
+      clockDirty = true;
+      swallowGesture = true;
+    }
     if (!swallowGesture && gameOpen && gameMode == 0) {
       gameTap(x, y);         // ball: cuenta al tocar, no al soltar
       swallowGesture = true; // evita doble tap al levantar el dedo
@@ -1042,11 +1083,20 @@ void handleTouch() {
   } else if (pressed) {  // sigue apoyado
     tXl = x;
     tYl = y;
+    if (volumeDrag) {
+      audioPreviewVolume((uint8_t)constrain((int32_t)(x - 76) * 100 / 314, 0, 100));
+      clockDirty = true;
+    }
   } else if (wasPressed) {  // levanta el dedo: resolver gesto
     lastInteract = millis();
     int dx = tXl - tX0, dy = tYl - tY0;
     uint32_t dt = millis() - tStart;
-    if (!holdFired && !swallowGesture) {
+    if (volumeDrag) {
+      audioSetVolume(audioVolume());
+      volumeDrag = false;
+      clockDirty = true;
+      if (audioEnabled()) sfxPlay(SFX_LEVEL);
+    } else if (!holdFired && !swallowGesture) {
       if (abs(dx) > 80 && abs(dy) < 70 && dt < 800) onSwipe(dx > 0 ? 1 : -1);
       else if (abs(dy) > 80 && abs(dx) < 70 && dt < 800) onSwipeV(dy > 0 ? 1 : -1);
       else if (dt < 1500 && abs(dx) < 40 && abs(dy) < 40) onTap(tX0, tY0);
@@ -1077,7 +1127,7 @@ void onSwipeV(int dir) {
   if (biomeSelectOpen || gameOpen || galleryOpen || kbOpen || sackOpen || battleOpen || pet.ceremony) return;
   if (clockOpen) { clockOpen = false; markUiDirty(); lockTouchBrief(); sfxPlay(SFX_TAP); return; }
   if (cardOpen) {
-    if (dir < 0) { cardOpen = false; expeditionTrainChoiceOpen = false; kantoArenaDetail = -1; galleryPmd.unload(); markUiDirty(); lockTouchBrief(); sfxPlay(SFX_TAP); }  // arriba cierra la ficha
+    if (dir < 0) { cardOpen = false; expeditionTrainChoiceOpen = false; kantoArenaDetail = -1; arenaRequirementInfo = -1; galleryPmd.unload(); markUiDirty(); lockTouchBrief(); sfxPlay(SFX_TAP); }  // arriba cierra la ficha
     return;
   }
   if (dir > 0) {                    // deslizar abajo: ajustar hora
@@ -1094,7 +1144,7 @@ void onSwipeV(int dir) {
 // deslizar: dir +1 = hacia la derecha
 void onSwipe(int dir) {
   if (helpOpen) {
-    if (dir < 0 && helpPage + 1 < HELP_PAGE_COUNT) { helpPage++; helpDirty = true; }
+    if (dir < 0 && helpPage + 1 < HELP_VISIBLE_COUNT) { helpPage++; helpDirty = true; }
     else if (dir > 0 && helpPage > 0) { helpPage--; helpDirty = true; }
     sfxPlay(SFX_MENU);
     return;
@@ -1107,13 +1157,14 @@ void onSwipe(int dir) {
   if (cardOpen) {  // dentro de la ficha: cambiar paginas
     int p = (int)cardPage + (dir > 0 ? -1 : 1);  // izquierda avanza
     uint8_t old = cardPage;
-    cardPage = p < 0 ? 0 : (p >= CARD_COUNT ? CARD_COUNT - 1 : p);
-    if (cardPage != old) { expeditionTrainChoiceOpen = false; kantoArenaDetail = -1; galleryPmd.unload(); cardDirty = true; sfxPlay(SFX_MENU); }
+    cardPage = p < 0 ? CARD_COUNT - 1 : (p >= CARD_COUNT ? 0 : p);
+    if (cardPage != old) { expeditionTrainChoiceOpen = false; kantoArenaDetail = -1; arenaRequirementInfo = -1; galleryPmd.unload(); cardDirty = true; sfxPlay(SFX_MENU); }
     return;
   }
   if (!galleryOpen) {
     if (!pet.ceremony) {
       galleryOpen = true;
+      shinyDexMode = dir > 0;
       galleryPage = 0;
       galleryDetail = 0;
       galleryDirty = true;
@@ -1285,32 +1336,31 @@ void onTap(int16_t x, int16_t y) {
     // Fleches tactiles en complement du glissement horizontal.
     int cardNavY = 354;
     if (y >= cardNavY && y <= cardNavY + 58 && x >= 76 && x <= 132) {
-      if (cardPage > 0) {
-        cardPage--;
-        expeditionTrainChoiceOpen = false;
-        kantoArenaDetail = -1;
-        galleryPmd.unload();
-        cardDirty = true;
-        sfxPlay(SFX_MENU);
-      } else sfxPlay(SFX_DENY);
+      cardPage = cardPage > 0 ? cardPage - 1 : CARD_COUNT - 1;
+      expeditionTrainChoiceOpen = false;
+      kantoArenaDetail = -1;
+      arenaRequirementInfo = -1;
+      galleryPmd.unload();
+      cardDirty = true;
+      sfxPlay(SFX_MENU);
       lockTouchBrief();
       return;
     }
     if (y >= cardNavY && y <= cardNavY + 58 && x >= 334 && x <= 390) {
-      if (cardPage + 1 < CARD_COUNT) {
-        cardPage++;
-        expeditionTrainChoiceOpen = false;
-        kantoArenaDetail = -1;
-        galleryPmd.unload();
-        cardDirty = true;
-        sfxPlay(SFX_MENU);
-      } else sfxPlay(SFX_DENY);
+      cardPage = (uint8_t)((cardPage + 1) % CARD_COUNT);
+      expeditionTrainChoiceOpen = false;
+      kantoArenaDetail = -1;
+      arenaRequirementInfo = -1;
+      galleryPmd.unload();
+      cardDirty = true;
+      sfxPlay(SFX_MENU);
       lockTouchBrief();
       return;
     }
     if (x >= 136 && x <= 330 && y >= cardNavY && y <= cardNavY + 58) {
-      if (cardPage == 3 && kantoArenaDetail >= 0) {
+      if (cardPage == 3 && (kantoArenaDetail >= 0 || arenaRequirementInfo >= 0)) {
         kantoArenaDetail = -1;
+        arenaRequirementInfo = -1;
         galleryPmd.unload();
         cardDirty = true;
       } else {
@@ -1405,31 +1455,58 @@ void onTap(int16_t x, int16_t y) {
     } else if (cardPage == 8) {
       expeditionCardTap(x, y);
     } else if (cardPage == 3) {
-      if (kantoArenaDetail >= 0) {
+      if (arenaRequirementInfo >= 0) {
         if (x >= 136 && x <= 330 && y >= 302 && y <= 348) {
+          arenaRequirementInfo = -1;
+          cardDirty = true;
+          sfxPlay(SFX_TAP);
+          lockTouchBrief();
+        }
+      } else if (kantoArenaDetail >= 0) {
+        if (x >= ARENA_FIGHT_X && x < ARENA_FIGHT_X+ARENA_FIGHT_W &&
+            y >= ARENA_FIGHT_Y && y < ARENA_FIGHT_Y+ARENA_FIGHT_H) {
           uint8_t arena = (uint8_t)kantoArenaDetail;
           cardOpen = false;
           kantoArenaDetail = -1;
           galleryPmd.unload();
           markUiDirty();
           lockTouchBrief();
-          startKantoArenaBattle(arena);
+          startArenaBattle(arenaRegion, arena);
         }
+      } else if (y >= 302 && y <= 346) {
+        uint8_t requested = x < CX ? 0 : 1;
+        // La ligue Johto reste consultable avant sa disponibilité : Albert
+        // explique alors qu'il faut d'abord terminer les huit arènes Kanto.
+        arenaRegion = requested;
+        arenaRequirementInfo = -1;
+        cardDirty = true;
+        sfxPlay(SFX_MENU);
+        lockTouchBrief();
       } else if (y >= 94 && y <= 296) {
         int col = x >= 242 ? 1 : (x >= 54 && x <= 224 ? 0 : -1);
         int row = (y - 94) / 52;
         int arena = row * 2 + col;
         uint8_t unlocked = 0;
-        for (uint8_t i = 0; i < 8; i++) if (pet.hasKantoBadge(i)) unlocked++;
-        bool earned = arena >= 0 && arena < 8 && pet.hasKantoBadge((uint8_t)arena);
+        for (uint8_t i = 0; i < 8; i++)
+          if (arenaRegion ? pet.hasJohtoBadge(i) : pet.hasKantoBadge(i)) unlocked++;
+        bool earned = arena >= 0 && arena < 8 &&
+          (arenaRegion ? pet.hasJohtoBadge((uint8_t)arena) : pet.hasKantoBadge((uint8_t)arena));
         bool nextArena = arena == unlocked;
         bool requirementsMet = arena >= 0 && arena < 8 &&
-          pet.level() >= KANTO_REQUIRED_LEVEL[arena] &&
-          kantoCaughtCount() >= KANTO_REQUIRED_CAUGHT[arena];
-        if (col >= 0 && row >= 0 && row < 4 && (earned || (nextArena && requirementsMet))) {
+          (!arenaRegion || kantoBadgeCount() == 8) &&
+          pet.level() >= (arenaRegion ? JOHTO_REQUIRED_LEVEL[arena] : KANTO_REQUIRED_LEVEL[arena]) &&
+          (arenaRegion ? johtoCaughtCount() : kantoCaughtCount()) >=
+            (arenaRegion ? JOHTO_REQUIRED_CAUGHT[arena] : KANTO_REQUIRED_CAUGHT[arena]);
+        if (col >= 0 && row >= 0 && row < 4 && (earned || (nextArena && requirementsMet) || testArenasAvailable())) {
           kantoArenaDetail = arena;
+          arenaRequirementInfo = -1;
           galleryPmd.unload();
-          galleryPmd.load(KANTO_LEADER_DEX[arena], false);
+          galleryPmd.load(arenaRegion ? JOHTO_LEADER_DEX[arena] : KANTO_LEADER_DEX[arena], false);
+          cardDirty = true;
+          sfxPlay(SFX_MENU);
+        } else if (col >= 0 && row >= 0 && row < 4 && arena >= 0 && arena < 8) {
+          arenaRequirementInfo = arena;
+          kantoArenaDetail = -1;
           cardDirty = true;
           sfxPlay(SFX_MENU);
         } else sfxPlay(SFX_DENY);
@@ -2365,7 +2442,7 @@ int ballHitRadius() {
 
 void gameTap(int16_t x, int16_t y) {
   if (gameMode == 5) {
-    if (gameOverUntil) return;
+    if (gameOverUntil) { gameOpen = false; sfxPlay(SFX_TAP); return; }
     if (y < 72) { gameOpen = false; sfxPlay(SFX_TAP); return; }
     if (runnerGrounded) {
       runnerVY = -9.8f;
@@ -2529,9 +2606,10 @@ void finishTypeGame() {
 
 void finishRunnerGame() {
   if (gameOverUntil) return;
+  gameNewHi = (gameScore > pet.gameHi);
   gameGain = pet.applyRunnerResult(gameScore);
-  sfxPlay(gameScore >= 6 ? SFX_LEVEL : SFX_MINIGAME_BAD);
-  gameOverUntil = millis() + 4200;
+  sfxPlay(gameNewHi && gameScore > 0 ? SFX_MEDAL : (gameScore >= 6 ? SFX_LEVEL : SFX_MINIGAME_BAD));
+  gameOverUntil = millis() + 5200;
 }
 
 void typeTap(int16_t x, int16_t y) {
@@ -3045,6 +3123,8 @@ void renderRunnerGame() {
   static const char *const runTitle[LANG_COUNT] = { "CARRERA", "RUN", "COURSE", "LAUF", "CORSA", "CORRIDA" };
   static const char *const jumpHint[LANG_COUNT] = { "TOCA PARA SALTAR", "TOUCH TO JUMP", "TOUCHE POUR SAUTER", "TIPPE ZUM SPRUNG", "TOCCA PER SALTARE", "TOCA PARA SALTAR" };
   static const char *const agilityWord[LANG_COUNT] = { "AGILIDAD", "AGILITY", "AGILITE", "BEWEGLICHKEIT", "AGILITA", "AGILIDADE" };
+  static const char *const finishTitle[LANG_COUNT] = { "CARRERA TERMINADA", "RUN COMPLETE", "COURSE TERMINEE", "LAUF BEENDET", "CORSA FINITA", "CORRIDA TERMINADA" };
+  static const char *const tapClose[LANG_COUNT] = { "TOCA PARA CERRAR", "TOUCH TO CLOSE", "TOUCHE POUR FERMER", "TIPPE ZUM SCHLIESSEN", "TOCCA PER CHIUDERE", "TOCA PARA FECHAR" };
   uint8_t uiLang = gLang < LANG_COUNT ? gLang : LANG_EN;
   gfx->fillRect(0, 0, 466, 120, skyTop);
   gfx->fillRect(0, 120, 466, 120, skyMid);
@@ -3064,7 +3144,9 @@ void renderRunnerGame() {
   gfx->fillRect(ox, groundY - 24, 9, 8, C565(0x31, 0x9b, 0x58));
   gfx->fillRect(ox + 19, groundY - 18, 9, 8, C565(0x31, 0x9b, 0x58));
 
-  // Deux pastilles opaques, bien dans la zone ronde, au lieu d'une barre illisible.
+  // HUD compact à double bordure : le score reste lisible sur tous les ciels.
+  gfx->fillRoundRect(69, 21, 156, 52, 16, C565(0x34, 0x45, 0x66));
+  gfx->fillRoundRect(241, 21, 156, 52, 16, C565(0x34, 0x45, 0x66));
   gfx->fillRoundRect(72, 24, 150, 46, 14, ink);
   gfx->fillRoundRect(244, 24, 150, 46, 14, ink);
   gfx->setTextColor(UI_WHITE);
@@ -3078,16 +3160,42 @@ void renderRunnerGame() {
 
   if (gameOverUntil) {
     if (now > gameOverUntil) { gameOpen = false; return; }
-    gfx->fillRoundRect(91, 170, 284, 112, 18, C565(0xf5, 0xfb, 0xff));
-    gfx->drawRoundRect(91, 170, 284, 112, 18, ink);
-    gfx->setTextSize(3);
-    gfx->setCursor(126, 190);
-    gfx->print(scoreText);
+    const uint16_t panel = C565(0x12, 0x1b, 0x31);
+    const uint16_t panelEdge = C565(0x55, 0xe0, 0xd0);
+    const uint16_t gold = C565(0xff, 0xd1, 0x66);
+    gfx->fillRoundRect(76, 139, 314, 214, 22, C565(0x2d, 0x3d, 0x5f));
+    gfx->fillRoundRect(80, 135, 306, 214, 22, panel);
+    gfx->drawRoundRect(80, 135, 306, 214, 22, panelEdge);
+    gfx->fillRoundRect(105, 151, 256, 8, 4, panelEdge);
+    gfx->setTextColor(UI_WHITE);
     gfx->setTextSize(2);
+    gfx->setCursor(CX - strlen(finishTitle[uiLang]) * 6, 171);
+    gfx->print(finishTitle[uiLang]);
+    gfx->setTextColor(gold);
+    gfx->setTextSize(3);
+    gfx->setCursor(CX - strlen(scoreText) * 9, 207);
+    gfx->print(scoreText);
+    char recordText[24];
+    gfx->setTextSize(2);
+    if (gameNewHi && gameScore > 0) {
+      gfx->setTextColor(gold);
+      gfx->setCursor(CX - strlen(T(S_NEW_RECORD)) * 6, 247);
+      gfx->print(T(S_NEW_RECORD));
+    } else {
+      snprintf(recordText, sizeof(recordText), T(S_RECORD_FMT), pet.gameHi);
+      gfx->setTextColor(C565(0xb8, 0xc6, 0xe5));
+      gfx->setCursor(CX - strlen(recordText) * 6, 247);
+      gfx->print(recordText);
+    }
     char gainText[40];
     snprintf(gainText, sizeof(gainText), "+%u %s", gameGain, agilityWord[uiLang]);
-    gfx->setCursor(CX - strlen(gainText) * 6, 242);
+    gfx->setTextColor(panelEdge);
+    gfx->setCursor(CX - strlen(gainText) * 6, 277);
     gfx->print(gainText);
+    gfx->setTextColor(C565(0xb8, 0xc6, 0xe5));
+    gfx->setTextSize(1);
+    gfx->setCursor(CX - strlen(tapClose[uiLang]) * 3, 320);
+    gfx->print(tapClose[uiLang]);
   } else {
     gfx->setTextSize(2);
     gfx->fillRoundRect(108, 394, 250, 38, 12, C565(0xff, 0xf3, 0xc7));
@@ -3332,6 +3440,8 @@ void closeBattle() {
   battleAttackMenuUntil = 0;
   battleCatchOffered = false;
   battleCatchTried = false;
+  battleBallPicker = battleMasterConfirm = false;
+  battleBallUsed = 0;
   battleCatchDone = false;
   battleCatchSuccess = false;
   battleRespectCatch = false;
@@ -3411,17 +3521,22 @@ void startBattle() {
   sfxPlay(SFX_MENU);
 }
 
-void startKantoArenaBattle(uint8_t index) {
+void startArenaBattle(uint8_t region, uint8_t index) {
   if (index >= 8) return;
-  if (pet.level() < KANTO_REQUIRED_LEVEL[index] ||
-      kantoCaughtCount() < KANTO_REQUIRED_CAUGHT[index]) {
+  if (region > 1 || (!testArenasAvailable() && region == 1 && kantoBadgeCount() < 8)) return;
+  uint8_t requiredLevel = region ? JOHTO_REQUIRED_LEVEL[index] : KANTO_REQUIRED_LEVEL[index];
+  uint8_t requiredCaught = region ? JOHTO_REQUIRED_CAUGHT[index] : KANTO_REQUIRED_CAUGHT[index];
+  uint8_t caught = region ? johtoCaughtCount() : kantoCaughtCount();
+  if (!testArenasAvailable() && (pet.level() < requiredLevel || caught < requiredCaught)) {
     sfxPlay(SFX_DENY);
     return;
   }
-  startBattleWith(KANTO_LEADER_DEX[index], KANTO_LEADER_LEVEL[index], 0);
+  startBattleWith(region ? JOHTO_LEADER_DEX[index] : KANTO_LEADER_DEX[index],
+                  region ? JOHTO_LEADER_LEVEL[index] : KANTO_LEADER_LEVEL[index], 0);
   if (!battleOpen) return;
   battleArena = true;
   battleArenaIndex = index;
+  battleArenaRegion = region;
   battleArenaBadgeWon = false;
 }
 
@@ -3436,7 +3551,8 @@ void finishBattle() {
     battleRespectCatch = false;
     battleCatchChance = pet.catchChanceForWild(battleDex, battleLevel, battlePlayer.level, closeWin);
     if (battleArena) {
-      pet.awardKantoBadge(battleArenaIndex);
+      if (battleArenaRegion) pet.awardJohtoBadge(battleArenaIndex);
+      else pet.awardKantoBadge(battleArenaIndex);
       battleArenaBadgeWon = true;
       battleCatchChance = 0;
     }
@@ -3500,20 +3616,31 @@ void battleTap(int16_t x, int16_t y) {
   if (battleResolved) {
     if (battleCatchAnimPhase == 1 || battleCatchAnimPhase == 2) return;
     if (battleCatchOffered && !battleCatchDone) {
-      if (x >= 76 && x <= 224 && y >= 392 && y <= 448) {
-        bool closeWin = battleRun.playerHp <= battleRun.playerMaxHp / 3;
-        battleCatchTried = true;
-        if (battleRespectCatch) {
-          battleCatchSuccess = pet.tryRespectCatchWild(battleDex, battleLevel, battlePlayer.level, (uint8_t)random(100), battleEnemyShiny);
-          battleCatchChance = pet.respectCatchChanceForWild(battleDex, battleLevel, battlePlayer.level);
-        } else {
-          battleCatchSuccess = pet.tryCatchWild(battleDex, battleLevel, battlePlayer.level, closeWin, (uint8_t)random(100), battleEnemyShiny);
-          battleCatchChance = pet.catchChanceForWild(battleDex, battleLevel, battlePlayer.level, closeWin);
+      if (battleBallPicker) {
+        if (y>=342 && y<390) {
+          if (battleMasterConfirm && x>=236 && x<365) launchCaptureBall(3);
+          else if (x>=101 && x<230) {
+            if (battleMasterConfirm) battleMasterConfirm=false;
+            else battleBallPicker=false;
+            battleDirty=true;
+          }
+          lockTouchBrief();
+          return;
         }
-        battleCatchAnimPhase = 1;
-        battleCatchAnimStart = millis();
-        sfxPlay(SFX_TAP);
-        battleDirty = true;
+        if (!battleMasterConfirm && x>=94 && x<=372 && y>=131 && y<323) {
+          uint8_t ball=(y-131)/48;
+          if (ball && !pet.captureBalls[ball-1]) { sfxPlay(SFX_DENY); return; }
+          if (ball==3) { battleMasterConfirm=true; battleDirty=true; }
+          else launchCaptureBall(ball);
+          lockTouchBrief();
+        }
+        return;
+      }
+      if (x >= 76 && x <= 224 && y >= 392 && y <= 448) {
+        if (pet.captureBalls[0] || pet.captureBalls[1] || pet.captureBalls[2]) battleBallPicker=true;
+        else launchCaptureBall(0);
+        battleDirty=true;
+        lockTouchBrief();
         return;
       }
       if (x >= 242 && x <= 390 && y >= 392 && y <= 448) {
@@ -3556,6 +3683,18 @@ void battleTap(int16_t x, int16_t y) {
     sfxPlay(SFX_TAP);
     closeBattle();
   }
+}
+
+void launchCaptureBall(uint8_t ball) {
+  battleBallPicker=battleMasterConfirm=false;
+  battleBallUsed=ball;
+  battleCatchTried=true;
+  battleCatchSuccess=false;
+  battleBallRoll=(uint8_t)random(100);
+  battleCatchAnimPhase=1;
+  battleCatchAnimStart=millis();
+  battleDirty=true;
+  sfxPlay(SFX_TAP);
 }
 
 void drawBattleHpBar(int x, int y, uint16_t cur, uint16_t maxHp, uint16_t color) {
@@ -3970,15 +4109,16 @@ void renderBiomeSelection() {
     const char *search=biomeSearchText();
     gfx->setCursor(CX-(int)strlen(search)*6,46); gfx->print(search);
     uint8_t pulse=(millis()/260)%4;
-    static const int16_t radarRadius[4]={48,92,136,180};
+    static constexpr int16_t radarRadius[4]={32,58,87,116};
+    constexpr int16_t radarSpan=radarRadius[3];
     for(uint8_t i=0;i<4;i++) {
       gfx->drawCircle(CX,CY,radarRadius[i]+1,C565(0x08,0x12,0x20));
       gfx->drawCircle(CX,CY,radarRadius[i],(i==pulse)?UI_WHITE:C565(0x61,0xda,0xf2));
     }
-    gfx->drawFastHLine(CX-180,CY+1,360,C565(0x08,0x12,0x20));
-    gfx->drawFastVLine(CX+1,CY-180,360,C565(0x08,0x12,0x20));
-    gfx->drawFastHLine(CX-180,CY,360,C565(0x61,0xda,0xf2));
-    gfx->drawFastVLine(CX,CY-180,360,C565(0x61,0xda,0xf2));
+    gfx->drawFastHLine(CX-radarSpan,CY+1,radarSpan*2,C565(0x08,0x12,0x20));
+    gfx->drawFastVLine(CX+1,CY-radarSpan,radarSpan*2,C565(0x08,0x12,0x20));
+    gfx->drawFastHLine(CX-radarSpan,CY,radarSpan*2,C565(0x61,0xda,0xf2));
+    gfx->drawFastVLine(CX,CY-radarSpan,radarSpan*2,C565(0x61,0xda,0xf2));
     gfx->fillRoundRect(104,354,258,54,16,C565(0x12,0x20,0x35));
     gfx->setTextColor(UI_WHITE); gfx->setTextSize(2);
     const char *name=battleBiomeName(biomeSelected);
@@ -4061,6 +4201,9 @@ uint8_t battleGroundStyleForDex(int16_t dex) {
 }
 
 void drawBattleBaseFor(uint8_t style,bool enemy) {
+  // Ajustement visuel par terrain : chaque cote garde le sol de son Pokemon.
+  static const uint8_t dropByStyle[7]={1,2,2,1,3,2,1};
+  const int drop=style<7?dropByStyle[style]:1;
   const uint16_t *pal=enemy?BATTLE_BASE_E_0_PAL:BATTLE_BASE_P_0_PAL;
   const uint8_t *rle=enemy?BATTLE_BASE_E_0_RLE:BATTLE_BASE_P_0_RLE;
   uint16_t rleSize=enemy?sizeof(BATTLE_BASE_E_0_RLE):sizeof(BATTLE_BASE_P_0_RLE);
@@ -4084,7 +4227,11 @@ void drawBattleBaseFor(uint8_t style,bool enemy) {
       uint16_t sy=pixel/BATTLE_BASE_W;
       uint16_t rowLeft=BATTLE_BASE_W-sx;
       uint16_t take=left<rowLeft?left:rowLeft;
-      if(palette!=255) gfx->fillRect(-23+sx*2,102+sy*2,take*2,2,color);
+      if(palette!=255) {
+        const int y=102+sy*2+drop;
+        const int height=enemy?2:min(2,318-y);
+        if(height>0) gfx->fillRect(-23+sx*2,y,take*2,height,color);
+      }
       pixel+=take;
       left-=take;
     }
@@ -4157,21 +4304,75 @@ void drawBattleCatchAnimation() {
   uint32_t elapsed=millis()-battleCatchAnimStart;
   // Centre visuel du socle adverse : la Ball reste au-dessus de sa bordure
   // basse et ne donne plus l'impression de tomber sous le terrain.
-  int x=354, y=166;
+  constexpr int ballRestY=160;
+  int x=354, y=ballRestY;
   if(battleCatchAnimPhase==1) {
     uint32_t t=min(elapsed,650UL);
     x=125+(int)(229UL*t/650UL);
-    y=266-(int)(100UL*t/650UL);
+    y=266-(int)((266-ballRestY)*t/650UL);
     // Arc simple en entiers : la Ball monte puis retombe sur le Pokemon.
     y-=(int)(70UL*4UL*t*(650UL-t)/(650UL*650UL));
   } else if(battleCatchAnimPhase==2) {
     static const int8_t wobble[4]={-6,0,6,0};
     x+=wobble[(elapsed/240UL)&3];
   }
-  drawBattleCaughtBall(x,y,34,36);
+  drawBonusBall(x,y,battleBallUsed,34,36);
+}
+
+bool captureBallPixelVisible(uint8_t ball, int pos) {
+  const uint8_t *mask=ball?BONUS_BALL_MASK[ball-1]:BATTLE_BALL_MASK;
+  return pgm_read_byte(&mask[pos>>3]) & (1U<<(pos&7));
+}
+
+void drawBonusBall(int x,int y,uint8_t ball,int w,int h) {
+  if (ball>3) return;
+  const int sw=ball?16:BATTLE_BALL_W, sh=ball?16:BATTLE_BALL_H;
+  int left=sw,top=sh,right=-1,bottom=-1;
+  for(int sy=0;sy<sh;sy++) for(int sx=0;sx<sw;sx++) {
+    if(!captureBallPixelVisible(ball,sy*sw+sx)) continue;
+    if(sx<left) left=sx;
+    if(sx>right) right=sx;
+    if(sy<top) top=sy;
+    if(sy>bottom) bottom=sy;
+  }
+  if(right<left || bottom<top) return;
+  const uint16_t *pixels=ball?BONUS_BALL_PIXELS[ball-1]:BATTLE_BALL_PIXELS;
+  for(int dy=0;dy<h;dy++) for(int dx=0;dx<w;dx++) {
+    int sx=left+dx*(right-left)/(w-1), sy=top+dy*(bottom-top)/(h-1);
+    int pos=sy*sw+sx;
+    if(captureBallPixelVisible(ball,pos))
+      gfx->drawPixel(x-w/2+dx,y-h/2+dy,pgm_read_word(&pixels[pos]));
+  }
 }
 
 void renderBattle() {
+  if (battleBallPicker) {
+    battleDirty=false;
+    gfx->fillScreen(uiBg());
+    gfx->setTextSize(2); gfx->setTextColor(uiInk());
+    gfx->setCursor(155,87); gfx->print(battleMasterConfirm?"MASTER BALL":"BALL DE CAPTURE");
+    if (battleMasterConfirm) {
+      drawBonusBall(233,182,3,34,36);
+      gfx->setCursor(143,240); gfx->print("100%  -  UTILISER ?");
+    } else for(uint8_t i=0;i<4;i++) {
+      int y=131+i*48;
+      gfx->fillRoundRect(94,y,278,44,10,uiPanel());
+      drawBonusBall(118,y+22,i,23,24);
+      gfx->setTextColor(uiInk()); gfx->setCursor(140,y+8); gfx->print(CAPTURE_BALL_NAMES[i]);
+      char detail[26];
+      if(i) snprintf(detail,sizeof(detail),"%u%%   x%u",Pet::boostedCatchChance(battleCatchChance,i),pet.captureBalls[i-1]);
+      else snprintf(detail,sizeof(detail),"%u%%",battleCatchChance);
+      gfx->setTextSize(1); gfx->setCursor(140,y+29); gfx->print(detail); gfx->setTextSize(2);
+    }
+    gfx->fillRoundRect(101,342,129,46,9,uiPanel());
+    gfx->setCursor(125,358); gfx->print("RETOUR");
+    if(battleMasterConfirm) {
+      gfx->fillRoundRect(236,342,129,46,9,UI_BAR_OK);
+      gfx->setTextColor(uiContrastText(UI_BAR_OK)); gfx->setCursor(262,358); gfx->print("LANCER");
+    }
+    gfx->flush();
+    return;
+  }
   battleDirty = false;
   int16_t playerDex = pet.speciesId;
   const DexEntry &mine = DEX_TBL[playerDex];
@@ -4501,7 +4702,7 @@ void renderHelp() {
   helpDirty = false;
   gfx->fillScreen(uiBg());
   uint8_t lang = (gLang < LANG_COUNT) ? (uint8_t)gLang : (uint8_t)LANG_EN;
-  if (helpPage >= HELP_PAGE_COUNT) helpPage = 0;
+  if (helpPage >= HELP_VISIBLE_COUNT) helpPage = 0;
 
   gfx->setTextColor(uiInk());
   gfx->setTextSize(3);
@@ -4511,21 +4712,37 @@ void renderHelp() {
 
   gfx->setTextSize(2);
   gfx->setTextColor(UI_BAR_BAD);
-  const char *title = HELP_TITLES[lang][helpPage];
+  const bool testPage = helpPage >= HELP_PAGE_COUNT;
+  const char *title = testPage ? "MOT DE PASSE" : HELP_TITLES[lang][helpPage];
   gfx->setCursor(CX - strlen(title) * 6, 76);
   gfx->print(title);
 
   gfx->setTextColor(uiInk());
-  for (uint8_t i = 0; i < HELP_LINE_COUNT; i++) {
+  for (uint8_t i = 0; !testPage && i < HELP_LINE_COUNT; i++) {
     const char *line = HELP_LINES[lang][helpPage][i];
     gfx->setCursor(CX - strlen(line) * 6, 116 + i * 34);
     gfx->print(line);
   }
 
   char pg[12];
-  snprintf(pg, sizeof(pg), "%u/%u", helpPage + 1, HELP_PAGE_COUNT);
+#ifdef POKETAMA_TEST_MENU
+  if (testPage) {
+    const char *labels[]={"OUVRIR LE CLAVIER","ENERGIE 100%","+3 SUPER BALL","+3 HYPER BALL","+1 MASTER BALL","FINIR EXPEDITION","TOUS LES POKEMON","TOUTES LES ARENES","QUITTER LE TEST"};
+    for (int i=0; i<(pet.testSession?8:1); i++) {
+      int y=101+i*29;
+      const char *label=labels[pet.testSession?i+1:0];
+      gfx->fillRoundRect(89,y,288,26,8,uiPanel());
+      gfx->setCursor(CX-strlen(label)*6,y+5); gfx->print(label);
+    }
+    gfx->setTextSize(1);
+    gfx->setCursor(143,335);
+    gfx->print(pet.testSession?"OK POUR JOUER SANS SAUVER":testPasswordRejected?"MOT DE PASSE INCORRECT":"TEST-2 UNIQUEMENT");
+    gfx->setTextSize(2);
+  }
+#endif
+  snprintf(pg, sizeof(pg), "%u/%u", helpPage + 1, HELP_VISIBLE_COUNT);
   gfx->setTextColor(uiSub());
-  gfx->setCursor(CX - strlen(pg) * 6, 340);
+  gfx->setCursor(CX - strlen(pg) * 6, testPage?347:340);
   gfx->print(pg);
 
   if (helpPage > 0) {
@@ -4542,7 +4759,7 @@ void renderHelp() {
   const char *ok = HELP_OK[lang];
   gfx->setCursor(154 + (158 - (int)strlen(ok) * 12) / 2, 384);
   gfx->print(ok);
-  if (helpPage + 1 < HELP_PAGE_COUNT) {
+  if (helpPage + 1 < HELP_VISIBLE_COUNT) {
     gfx->fillRoundRect(320, 370, 62, 42, 12, uiPanel());
     gfx->drawRoundRect(320, 370, 62, 42, 12, uiInk());
     gfx->setTextColor(uiInk());
@@ -4562,6 +4779,41 @@ void openHelp() {
 }
 
 void helpTap(int16_t x, int16_t y) {
+#ifdef POKETAMA_TEST_MENU
+  if (helpPage==HELP_PAGE_COUNT) {
+    if (x>=89 && x<=377 && y>=101 && y<333 && (y-101)%29<26) {
+      uint8_t slot=(y-101)/29;
+      if (!pet.testSession) {
+        if (slot==0) {
+          openKeyboard(); nameLen=0; nameBuf[0]=0;
+          testPasswordInput=true; testPasswordRejected=false;
+        }
+      } else {
+        if (slot==0) pet.energy=100;
+        if (slot>=1 && slot<=3) {
+          uint8_t &stock=pet.captureBalls[slot-1];
+          int count=stock+(slot==3?1:3);
+          stock=count>99?99:count;
+        }
+        if (slot==4 && pet.expeditionEndEpoch) pet.expeditionEndEpoch=expeditionNowEpoch();
+        if (slot==5) {
+          for(int dex=1; dex<=DEX_COUNT; ++dex) {
+            uint8_t bit=1U<<((dex-1)&7);
+            pet.dexCaught[(dex-1)>>3]|=bit;
+            pet.dexReg[(dex-1)>>3]|=bit;
+          }
+          galleryDirty=cardDirty=true;
+        }
+        if (slot==6) testArenaUnlock=true;
+        if (slot==7) { ESP.restart(); return; }
+        helpDirty=true;
+        sfxPlay(SFX_ITEM_USE);
+      }
+      lockTouchBrief();
+      return;
+    }
+  }
+#endif
   if (y >= 364 && y <= 420) {
     if (x >= 84 && x <= 146 && helpPage > 0) {
       helpPage--;
@@ -4569,7 +4821,7 @@ void helpTap(int16_t x, int16_t y) {
       sfxPlay(SFX_MENU);
       return;
     }
-    if (x >= 320 && x <= 382 && helpPage + 1 < HELP_PAGE_COUNT) {
+    if (x >= 320 && x <= 382 && helpPage + 1 < HELP_VISIBLE_COUNT) {
       helpPage++;
       helpDirty = true;
       sfxPlay(SFX_MENU);
@@ -4584,7 +4836,7 @@ void helpTap(int16_t x, int16_t y) {
       return;
     }
   }
-  if (x > CX && helpPage + 1 < HELP_PAGE_COUNT) { helpPage++; helpDirty = true; sfxPlay(SFX_MENU); return; }
+  if (x > CX && helpPage + 1 < HELP_VISIBLE_COUNT) { helpPage++; helpDirty = true; sfxPlay(SFX_MENU); return; }
   if (x < CX && helpPage > 0) { helpPage--; helpDirty = true; sfxPlay(SFX_MENU); return; }
 }
 
@@ -4790,12 +5042,17 @@ void renderSoundSettings() {
   static const char *const musicLabels[LANG_COUNT]={"MUSICA","MUSIC","MUSIQUE","MUSIK","MUSICA","MUSICA"};
   drawSettingsRow(64,76,338,48,musicLabels[gLang<LANG_COUNT?gLang:LANG_EN],
                   audioMusicEnabled()?T(S_ON):T(S_OFF),audioMusicEnabled());
-  static const StrId modes[4]={S_SND_FULL,S_SND_MED,S_SND_LOW,S_SND_OFF};
-  static const uint8_t values[4]={SOUND_FULL,SOUND_MED,SOUND_LOW,SOUND_OFF};
-  for(uint8_t i=0;i<4;i++) {
-    bool active=audioMode()==values[i];
-    drawSettingsRow(64,146+i*50,338,44,T(modes[i]),active ? T(S_ACTIVE) : "",active);
-  }
+  static const char *const volumeLabels[LANG_COUNT]={"VOLUMEN","VOLUME","VOLUME","LAUTSTARKE","VOLUME","VOLUME"};
+  char volumeText[8]; snprintf(volumeText,sizeof(volumeText),"%u%%",(unsigned)audioVolume());
+  gfx->setTextColor(uiInk()); gfx->setTextSize(2); gfx->setCursor(72,158); gfx->print(volumeLabels[gLang<LANG_COUNT?gLang:LANG_EN]);
+  gfx->setCursor(350,158); gfx->print(volumeText);
+  gfx->fillRoundRect(72,196,322,28,14,uiPanel());
+  gfx->fillRoundRect(76,200,(int)(314UL*audioVolume()/100UL),20,10,UI_BAR_OK);
+  gfx->drawRoundRect(72,196,322,28,14,uiLine());
+  int knobX=76+(int)(314UL*audioVolume()/100UL);
+  gfx->fillCircle(knobX,210,13,UI_WHITE); gfx->drawCircle(knobX,210,13,uiInk());
+  gfx->setTextColor(uiSub()); gfx->setTextSize(1);
+  gfx->setCursor(72,240); gfx->print("0"); gfx->setCursor(372,240); gfx->print("100");
   gfx->fillRoundRect(128,360,210,46,14,UI_BAR_OK);
   gfx->setTextColor(UI_WHITE); gfx->setTextSize(2);
   gfx->setCursor(CX-12,374); gfx->print("OK");
@@ -4877,10 +5134,10 @@ void clockTap(int16_t x,int16_t y) {
       sfxPlay(SFX_LEVEL);
       return;
     }
-    if (x>=54 && x<=412 && y>=140 && y<=346) {
-      uint8_t row=(uint8_t)((y-140)/50);
-      static const uint8_t values[4]={SOUND_FULL,SOUND_MED,SOUND_LOW,SOUND_OFF};
-      if(row<4) { audioSetMode(values[row]); clockDirty=true; if(audioEnabled()) sfxPlay(SFX_LEVEL); return; }
+    if (x>=58 && x<=408 && y>=174 && y<=250) {
+      int value=(int32_t)(x-76)*100/314;
+      audioSetVolume((uint8_t)constrain(value,0,100));
+      clockDirty=true; if(audioEnabled()) sfxPlay(SFX_LEVEL); return;
     }
     return;
   }
@@ -6050,6 +6307,16 @@ void renderCardExpedition() {
   drawExpeditionItem(244, 190, EXP_ITEM_ENERGY);
   drawExpeditionItem(50, 254, EXP_ITEM_CARE);
   drawExpeditionItem(244, 254, EXP_ITEM_TRAIN);
+  for(uint8_t i=0;i<3;i++) {
+    int x=125+i*90;
+    drawBonusBall(x,329,i+1,23,24);
+    gfx->setTextSize(1); gfx->setTextColor(uiInk());
+    gfx->setCursor(x+13,325); gfx->print("x"); gfx->print(pet.captureBalls[i]);
+  }
+  if(pet.expeditionReady(nowEpoch) && pet.expeditionBonusBall>=1 && pet.expeditionBonusBall<=3) {
+    gfx->setTextSize(1); gfx->setTextColor(uiInk()); gfx->setCursor(162,151);
+    gfx->print("+ "); gfx->print(CAPTURE_BALL_NAMES[pet.expeditionBonusBall]);
+  }
   if (expeditionTrainChoiceOpen) renderExpeditionTrainChoice();
 }
 
@@ -6152,20 +6419,72 @@ const char *kantoFightText() {
   return L[gLang < LANG_COUNT ? gLang : LANG_EN];
 }
 
-// Sprites originaux de la planche Kanto fournie, agrandis en pixel-perfect.
-void drawKantoBadge(int cx, int cy, uint8_t index, bool earned) {
-  if (index >= 8) return;
-  uint32_t base=(uint32_t)index*KANTO_BADGE_W*KANTO_BADGE_H;
-  for(uint8_t py=0;py<KANTO_BADGE_H;py++) {
-    for(uint8_t px=0;px<KANTO_BADGE_W;px++) {
-      uint16_t color=pgm_read_word(&KANTO_BADGE_PIXELS[base+(uint32_t)py*KANTO_BADGE_W+px]);
+static const char *const JOHTO_LEADER_NAMES[LANG_COUNT][8] = {
+  { "PEGASO", "ANTON", "BLANCA", "MORTI", "ANIBAL", "YASMINA", "FREDO", "CLAIR" },
+  { "FALKNER", "BUGSY", "WHITNEY", "MORTY", "CHUCK", "JASMINE", "PRYCE", "CLAIR" },
+  { "ALBERT", "HECTOR", "BLANCHE", "MORTIMER", "CHUCK", "JASMINE", "FREDO", "SANDRA" },
+  { "FALK", "KAI", "BIANKA", "JENS", "HARTWIG", "JASMIN", "NORbert", "SANDRA" },
+  { "VALERIO", "Raffaello", "CHIARA", "ANGELO", "FURIO", "JASMINE", "ALFREDO", "SANDRA" },
+  { "FALKNER", "BUGSY", "WHITNEY", "MORTY", "CHUCK", "JASMINE", "PRYCE", "CLAIR" }
+};
+
+const char *johtoLeaderName(uint8_t index) {
+  uint8_t lang = gLang < LANG_COUNT ? (uint8_t)gLang : (uint8_t)LANG_EN;
+  return index < 8 ? JOHTO_LEADER_NAMES[lang][index] : "?";
+}
+
+const char *johtoArenaTitle() {
+  static const char *const L[LANG_COUNT] = { "LIGAS JOHTO", "JOHTO GYMS", "ARENES JOHTO", "JOHTO-ARENEN", "PALESTRE JOHTO", "GINASIOS JOHTO" };
+  return L[gLang < LANG_COUNT ? gLang : LANG_EN];
+}
+
+// Badges Johto issus de la planche Canvas, recadres et convertis pixel-perfect.
+void drawJohtoBadge(int cx, int cy, uint8_t index, bool earned, bool large) {
+  if(index>=8) return;
+  const uint8_t size=large?JOHTO_BADGE_LARGE_W:JOHTO_BADGE_W;
+  const uint16_t *pixels=large?JOHTO_BADGE_LARGE_PIXELS:JOHTO_BADGE_PIXELS;
+  uint32_t base=(uint32_t)index*size*size;
+  for(uint8_t py=0;py<size;py++) {
+    for(uint8_t px=0;px<size;px++) {
+      uint16_t color=pgm_read_word(&pixels[base+(uint32_t)py*size+px]);
       if(!color) continue;
       if(!earned) {
         uint8_t r=((color>>11)&31)<<3, g=((color>>5)&63)<<2, b=(color&31)<<3;
         uint8_t gray=(uint8_t)((r*3+g*6+b)/10);
         color=C565(gray/2,gray/2,gray/2);
       }
-      gfx->drawPixel(cx-16+px,cy-16+py,color);
+      gfx->drawPixel(cx-size/2+px,cy-size/2+py,color);
+    }
+  }
+}
+
+// Vrais sprites des huit champions Johto, recadres depuis la planche fournie.
+void drawJohtoLeaderSprite(int x, int y, uint8_t index) {
+  if(index>=8) return;
+  const int left=x-JOHTO_LEADER_W/2, top=y-JOHTO_LEADER_H;
+  const uint32_t base=(uint32_t)index*JOHTO_LEADER_W*JOHTO_LEADER_H;
+  for(int py=0;py<JOHTO_LEADER_H;py++) for(int px=0;px<JOHTO_LEADER_W;px++) {
+    uint8_t color=pgm_read_byte(&JOHTO_LEADER_PIXELS[base+py*JOHTO_LEADER_W+px]);
+    if(color) gfx->drawPixel(left+px,top+py,pgm_read_word(&JOHTO_LEADER_PALETTES[index][color-1]));
+  }
+}
+
+// Sprites originaux de la planche Kanto fournie, agrandis en pixel-perfect.
+void drawKantoBadge(int cx, int cy, uint8_t index, bool earned, bool large) {
+  if (index >= 8) return;
+  const uint8_t size=large?KANTO_BADGE_LARGE_W:KANTO_BADGE_W;
+  const uint16_t *pixels=large?KANTO_BADGE_LARGE_PIXELS:KANTO_BADGE_PIXELS;
+  uint32_t base=(uint32_t)index*size*size;
+  for(uint8_t py=0;py<size;py++) {
+    for(uint8_t px=0;px<size;px++) {
+      uint16_t color=pgm_read_word(&pixels[base+(uint32_t)py*size+px]);
+      if(!color) continue;
+      if(!earned) {
+        uint8_t r=((color>>11)&31)<<3, g=((color>>5)&63)<<2, b=(color&31)<<3;
+        uint8_t gray=(uint8_t)((r*3+g*6+b)/10);
+        color=C565(gray/2,gray/2,gray/2);
+      }
+      gfx->drawPixel(cx-size/2+px,cy-size/2+py,color);
     }
   }
 }
@@ -6173,12 +6492,21 @@ void drawKantoBadge(int cx, int cy, uint8_t index, bool earned) {
 void drawKantoLeaderSprite(int x, int y, uint8_t index) {
   if (index >= 8) return;
   uint32_t base=(uint32_t)index*KANTO_LEADER_W*KANTO_LEADER_H;
+  int left=KANTO_LEADER_W,right=0,bottom=0;
+  for(int py=0;py<KANTO_LEADER_H;py++) for(int px=0;px<KANTO_LEADER_W;px++) {
+    if(!pgm_read_byte(&KANTO_LEADER_PIXELS[base+py*KANTO_LEADER_W+px])) continue;
+    if(px<left) left=px;
+    if(px+1>right) right=px+1;
+    if(py+1>bottom) bottom=py+1;
+  }
+  x-=left+(right-left)/2;
+  y-=bottom;
   for(uint8_t py=0;py<KANTO_LEADER_H;py++) {
     for(uint8_t px=0;px<KANTO_LEADER_W;px++) {
       uint8_t pi=pgm_read_byte(&KANTO_LEADER_PIXELS[base+(uint32_t)py*KANTO_LEADER_W+px]);
       if(!pi) continue;
       uint16_t color=pgm_read_word(&KANTO_LEADER_PALETTES[index][pi-1]);
-      gfx->fillRect(x+px*2,y+py*2,2,2,color);
+      gfx->drawPixel(x+px,y+py,color);
     }
   }
 }
@@ -6192,6 +6520,18 @@ uint8_t kantoBadgeCount() {
 uint8_t kantoCaughtCount() {
   uint8_t count=0;
   for(int16_t dex=1;dex<=151;dex++) if(pet.isCaught(dex)) count++;
+  return count;
+}
+
+uint8_t johtoBadgeCount() {
+  uint8_t n=0;
+  for(uint8_t i=0;i<8;i++) if(pet.hasJohtoBadge(i)) n++;
+  return n;
+}
+
+uint8_t johtoCaughtCount() {
+  uint8_t count=0;
+  for(int16_t dex=152;dex<=251;dex++) if(pet.isCaught(dex)) count++;
   return count;
 }
 
@@ -6209,11 +6549,13 @@ void drawKantoArenaBackground(uint8_t index) {
     C565(0x35,0x24,0x4c), C565(0x4e,0x28,0x67), C565(0x72,0x28,0x1d), C565(0x48,0x35,0x28)
   };
   index%=8;
-  gfx->fillScreen(sky[index]);
-  gfx->fillRect(0,72,466,224,wall[index]);
-  gfx->fillRect(0,296,466,64,floorCol[index]);
-
-  // Motifs pixel-art propres a chaque arene.
+  for(int y=0;y<233;y++) for(int x=0;x<233;x++) {
+    uint8_t color=pgm_read_byte(&KANTO_SCENES[index][y*233+x]);
+    uint16_t pixel=pgm_read_word(&KANTO_SCENE_PALETTES[index][color]);
+    gfx->fillRect(2*x,2*y,2,2,pixel);
+  }
+  // Socles et cartouches repris de la fiche Kanto d'origine.
+  /*
   for(uint8_t n=0;n<9;n++) {
     int x=34+n*52, y=96+(n%3)*48;
     if(index==0) { gfx->drawRect(x,y,38,30,C565(0xb8,0xbe,0xc5)); gfx->drawFastHLine(x,y+15,38,C565(0x4b,0x52,0x5b)); }
@@ -6226,41 +6568,122 @@ void drawKantoArenaBackground(uint8_t index) {
     else { gfx->drawFastHLine(x,y+10,34,C565(0xd0,0xa0,0x62)); gfx->drawLine(x+8,y+10,x+18,y+27,C565(0x3e,0x2d,0x22)); }
   }
 
-  // Socles et cartouches reprennent la couleur de l'arene, sans fond noir.
+  */
   uint16_t panel=floorCol[index];
   gfx->fillRoundRect(42,72,164,32,10,panel);
   gfx->fillRoundRect(254,72,166,66,10,panel);
-  gfx->fillRoundRect(40,224,166,30,14,floorCol[index]);
-  gfx->fillRoundRect(248,244,178,28,14,floorCol[index]);
-  gfx->fillRoundRect(132,268,202,28,10,panel);
+}
+
+void drawJohtoArenaBackground(uint8_t index) {
+  static const uint16_t sky[8]={
+    C565(0x87,0xc8,0xea), C565(0x68,0xb7,0x68), C565(0xf1,0xa7,0xc2), C565(0x72,0x61,0x92),
+    C565(0x39,0xa6,0xc3), C565(0xc5,0xd1,0xda), C565(0x91,0xd6,0xe8), C565(0x4c,0x60,0xa3)
+  };
+  static const uint16_t wall[8]={
+    C565(0x43,0x75,0xa2), C565(0x2d,0x71,0x3c), C565(0xb7,0x57,0x7d), C565(0x3d,0x31,0x59),
+    C565(0x1d,0x6f,0x85), C565(0x75,0x86,0x91), C565(0x55,0x9a,0xb2), C565(0x28,0x3c,0x7b)
+  };
+  static const uint16_t floorCol[8]={
+    C565(0x2d,0x4e,0x70), C565(0x20,0x50,0x2b), C565(0x77,0x38,0x56), C565(0x29,0x21,0x3c),
+    C565(0x16,0x50,0x61), C565(0x4c,0x5b,0x65), C565(0x38,0x72,0x87), C565(0x1d,0x2c,0x5c)
+  };
+  index%=8;
+  gfx->fillScreen(sky[index]);
+  gfx->fillRect(0,72,466,224,wall[index]);
+  for(int y=0;y<233;y++) for(int x=0;x<233;x++) {
+    uint8_t color=pgm_read_byte(&JOHTO_SCENES[index][y*233+x]);
+    uint16_t pixel=pgm_read_word(&JOHTO_SCENE_PALETTES[index][color]);
+    gfx->fillRect(2*x,2*y,2,2,pixel);
+  }
+  uint16_t panel=floorCol[index];
+  gfx->fillRoundRect(42,72,164,32,10,panel);
+  gfx->fillRoundRect(254,72,166,66,10,panel);
 }
 
 void renderCardKantoGyms() {
-  uint8_t unlocked = kantoBadgeCount();
+  bool johto = arenaRegion == 1;
+  uint8_t unlocked = johto ? johtoBadgeCount() : kantoBadgeCount();
+
+  if (arenaRequirementInfo >= 0) {
+    uint8_t i=(uint8_t)arenaRequirementInfo;
+    uint8_t requiredLevel=johto?JOHTO_REQUIRED_LEVEL[i]:KANTO_REQUIRED_LEVEL[i];
+    uint8_t requiredCaught=johto?JOHTO_REQUIRED_CAUGHT[i]:KANTO_REQUIRED_CAUGHT[i];
+    uint8_t caught=johto?johtoCaughtCount():kantoCaughtCount();
+    bool levelOk=pet.level()>=requiredLevel;
+    bool caughtOk=caught>=requiredCaught;
+    bool previousOk=i==0 ? (!johto || kantoBadgeCount()==8) :
+      (johto?pet.hasJohtoBadge(i-1):pet.hasKantoBadge(i-1));
+    static const char *const LOCKED[LANG_COUNT]={"GIMNASIO BLOQUEADO","GYM LOCKED","ARENE VERROUILLEE","ARENA GESPERRT","PALESTRA BLOCCATA","GINASIO BLOQUEADO"};
+    static const char *const LEVEL[LANG_COUNT]={"NIVEL","LEVEL","NIVEAU","LEVEL","LIVELLO","NIVEL"};
+    static const char *const CAPTURE_KANTO[LANG_COUNT]={"CAPTURAS KANTO","KANTO CAUGHT","CAPTURES KANTO","KANTO FANG","CATTURE KANTO","CAPTURAS KANTO"};
+    static const char *const CAPTURE_JOHTO[LANG_COUNT]={"CAPTURAS JOHTO","JOHTO CAUGHT","CAPTURES JOHTO","JOHTO FANG","CATTURE JOHTO","CAPTURAS JOHTO"};
+    static const char *const PREVIOUS[LANG_COUNT]={"INSIGNIA ANTERIOR","PREVIOUS BADGE","BADGE PRECEDENT","VORHERIGER ORDEN","MEDAGLIA PRIMA","INSIGNIA ANTERIOR"};
+    static const char *const KANTO_LEAGUE[LANG_COUNT]={"INSIGNIAS KANTO","KANTO BADGES","BADGES KANTO","KANTO ORDEN","MEDAGLIE KANTO","INSIGNIAS KANTO"};
+    static const char *const OBJECTIVES[LANG_COUNT]={"COMPLETA LOS OBJETIVOS","COMPLETE THE GOALS","REMPLIS LES OBJECTIFS","ZIELE ABSCHLIESSEN","COMPLETA GLI OBIETTIVI","CUMPRE OS OBJETIVOS"};
+    uint8_t lang=gLang<LANG_COUNT?gLang:LANG_EN;
+    gfx->setTextColor(uiInk()); gfx->setTextSize(3);
+    const char *locked=LOCKED[lang];
+    int titleSize = strlen(locked) <= 20 ? 2 : 1;
+    gfx->setTextSize(titleSize);
+    gfx->setCursor(CX-(int)strlen(locked)*3*titleSize,54); gfx->print(locked);
+    if(johto) drawJohtoBadge(CX,94,i,false,false); else drawKantoBadge(CX,94,i,false,false);
+    gfx->setTextSize(2); gfx->setTextColor(uiInk());
+    const char *leader=johto?johtoLeaderName(i):kantoLeaderName(i);
+    gfx->setCursor(CX-(int)strlen(leader)*6,122); gfx->print(leader);
+    gfx->fillRoundRect(62,150,342,132,16,uiPanel());
+    gfx->drawRoundRect(62,150,342,132,16,uiLine());
+    char line[40];
+    gfx->setTextSize(2);
+    snprintf(line,sizeof(line),"%s %u/%u",LEVEL[lang],pet.level(),requiredLevel);
+    gfx->setTextColor(levelOk?UI_BAR_OK:uiInk()); gfx->setCursor(88,168); gfx->print(levelOk?"[OK] ":"[ ]  "); gfx->print(line);
+    snprintf(line,sizeof(line),"%s %u/%u",johto?CAPTURE_JOHTO[lang]:CAPTURE_KANTO[lang],caught,requiredCaught);
+    gfx->setTextColor(caughtOk?UI_BAR_OK:uiInk()); gfx->setCursor(88,204); gfx->print(caughtOk?"[OK] ":"[ ]  "); gfx->print(line);
+    gfx->setTextColor(previousOk?UI_BAR_OK:uiInk()); gfx->setCursor(88,240); gfx->print(previousOk?"[OK] ":"[ ]  ");
+    if (johto && i==0) {
+      snprintf(line,sizeof(line),"%s %u/8",KANTO_LEAGUE[lang],kantoBadgeCount());
+      gfx->print(line);
+    } else gfx->print(PREVIOUS[lang]);
+    gfx->setTextSize(1); gfx->setTextColor(uiSub());
+    const char *goals=OBJECTIVES[lang]; gfx->setCursor(CX-(int)strlen(goals)*3,286); gfx->print(goals);
+    gfx->fillRoundRect(136,302,194,46,12,UI_BAR_OK);
+    gfx->setTextColor(uiContrastText(UI_BAR_OK)); gfx->setTextSize(2); gfx->setCursor(CX-12,316); gfx->print("OK");
+    return;
+  }
 
   if (kantoArenaDetail >= 0) {
     uint8_t i=(uint8_t)kantoArenaDetail;
-    drawKantoArenaBackground(i);
-    drawKantoLeaderSprite(56,110,i);
-    drawKantoBadge(120,246,i,pet.hasKantoBadge(i));
+    if(johto) drawJohtoArenaBackground(i); else drawKantoArenaBackground(i);
+    if(johto) {
+      drawJohtoLeaderSprite(78,335,i);
+    } else drawKantoLeaderSprite(96,365,i);
+    bool earnedBadge=johto?pet.hasJohtoBadge(i):pet.hasKantoBadge(i);
+    if(johto) drawJohtoBadge(CX,233,i,earnedBadge,true); else drawKantoBadge(CX,233,i,earnedBadge,true);
     gfx->setTextColor(UI_WHITE); gfx->setTextSize(3);
-    const char *leader=kantoLeaderName(i);
-    gfx->setCursor(124-(int)strlen(leader)*9,80); gfx->print(leader);
+    const char *leader=johto?johtoLeaderName(i):kantoLeaderName(i);
+    gfx->setCursor(124-(int)strlen(leader)*9,80);
+    gfx->print(leader);
     gfx->setTextSize(2); gfx->setTextColor(UI_WHITE);
-    const char *mon=dexName(KANTO_LEADER_DEX[i]);
+    int16_t leaderDex=johto?JOHTO_LEADER_DEX[i]:KANTO_LEADER_DEX[i];
+    uint8_t leaderLevel=johto?JOHTO_LEADER_LEVEL[i]:KANTO_LEADER_LEVEL[i];
+    const char *mon=dexName(leaderDex);
     gfx->setCursor(334-(int)strlen(mon)*6,88); gfx->print(mon);
-    char lv[12]; snprintf(lv,sizeof(lv),"NIV. %u",KANTO_LEADER_LEVEL[i]);
+    char lv[12]; snprintf(lv,sizeof(lv),"NIV. %u",leaderLevel);
     gfx->setCursor(334-(int)strlen(lv)*6,112); gfx->print(lv);
-    if(galleryPmd.loaded) drawBattlePmd(galleryPmd,KANTO_LEADER_DEX[i],334,264,108,false,false);
+    if(galleryPmd.loaded) {
+      drawBattlePmd(galleryPmd,leaderDex,johto?388:371,johto?335:365,92,false,false);
+    }
     else {
-      const uint8_t *th=thumbs.get(KANTO_LEADER_DEX[i]);
-      if(th) drawBattleThumb(th,KANTO_LEADER_DEX[i],334,264,100,false,false);
+      const uint8_t *th=thumbs.get(leaderDex);
+      if(th) drawBattleThumb(th,leaderDex,johto?388:371,johto?335:365,86,false,false);
     }
     gfx->setTextColor(UI_WHITE); gfx->setTextSize(2);
     const char *question=kantoFightText();
-    gfx->setCursor(CX-(int)strlen(question)*6,278); gfx->print(question);
-    gfx->fillRoundRect(136,302,194,46,12,UI_BAR_BAD);
-    gfx->setTextColor(uiContrastText(UI_BAR_BAD)); gfx->setCursor(CX-12,316); gfx->print("OK");
+    gfx->fillRoundRect(ARENA_FIGHT_X,ARENA_FIGHT_Y,ARENA_FIGHT_W,ARENA_FIGHT_H,12,UI_BAR_BAD);
+    gfx->setTextColor(uiContrastText(UI_BAR_BAD));
+    const int size=strlen(question)*12<=ARENA_FIGHT_W-8?2:1;
+    gfx->setTextSize(size);
+    gfx->setCursor(CX-(int)strlen(question)*3*size,ARENA_FIGHT_Y+(ARENA_FIGHT_H-8*size)/2);
+    gfx->print(question);
     return;
   }
 
@@ -6268,29 +6691,41 @@ void renderCardKantoGyms() {
   // champion afin de laisser toute la hauteur aux deux grands sprites.
   gfx->setTextColor(uiInk());
   gfx->setTextSize(3);
-  const char *title=kantoArenaTitle();
+  const char *title=johto?johtoArenaTitle():kantoArenaTitle();
   gfx->setCursor(CX-(int)strlen(title)*9,38); gfx->print(title);
   char count[18]; snprintf(count,sizeof(count),"BADGES %u/8",unlocked);
   gfx->setTextColor(uiSub()); gfx->setTextSize(2);
   gfx->setCursor(CX-(int)strlen(count)*6,64); gfx->print(count);
   for(uint8_t i=0;i<8;i++) {
     int x=(i&1)?242:54, y=94+(i/2)*52;
-    bool earned=pet.hasKantoBadge(i);
-    bool requirementsMet=pet.level()>=KANTO_REQUIRED_LEVEL[i] && kantoCaughtCount()>=KANTO_REQUIRED_CAUGHT[i];
-    bool available=earned || (i==unlocked && requirementsMet);
+    bool earned=johto?pet.hasJohtoBadge(i):pet.hasKantoBadge(i);
+    uint8_t requiredLevel=johto?JOHTO_REQUIRED_LEVEL[i]:KANTO_REQUIRED_LEVEL[i];
+    uint8_t requiredCaught=johto?JOHTO_REQUIRED_CAUGHT[i]:KANTO_REQUIRED_CAUGHT[i];
+    bool requirementsMet=(!johto || kantoBadgeCount()==8) && pet.level()>=requiredLevel &&
+      (johto?johtoCaughtCount():kantoCaughtCount())>=requiredCaught;
+    bool available=earned || (i==unlocked && requirementsMet) || testArenasAvailable();
     bool nextLocked=!earned && i==unlocked && !requirementsMet;
     uint16_t bg=earned?C565(0x19,0x4e,0x45):(available?uiPanel():UI_TRACK);
     gfx->fillRoundRect(x,y,170,46,11,bg);
     gfx->drawRoundRect(x,y,170,46,11,earned?UI_BAR_OK:(available?uiInk():uiSub()));
-    drawKantoBadge(x+27,y+23,i,earned);
+    if(johto) drawJohtoBadge(x+27,y+23,i,earned,false); else drawKantoBadge(x+27,y+23,i,earned,false);
     gfx->setTextColor(available?uiContrastText(bg):uiSub()); gfx->setTextSize(1);
-    const char *name=(available||nextLocked)?kantoLeaderName(i):"VERROUILLE";
+    const char *name=(available||nextLocked)?(johto?johtoLeaderName(i):kantoLeaderName(i)):"VERROUILLE";
     gfx->setCursor(x+52,y+11); gfx->print(name);
     char requirement[22];
-    snprintf(requirement,sizeof(requirement),"N%u CAP%u",KANTO_REQUIRED_LEVEL[i],KANTO_REQUIRED_CAUGHT[i]);
+    snprintf(requirement,sizeof(requirement),"N%u CAP%u",requiredLevel,requiredCaught);
     gfx->setCursor(x+52,y+28);
-    gfx->print(earned?"OK":(available?dexName(KANTO_LEADER_DEX[i]):(nextLocked?requirement:"---")));
+    gfx->print(earned?"OK":(available?dexName(johto?JOHTO_LEADER_DEX[i]:KANTO_LEADER_DEX[i]):(nextLocked?requirement:"---")));
   }
+  // Selection de region, visible en permanence. Johto garde son mystere tant
+  // que Kanto n'est pas termine.
+  bool johtoUnlocked=kantoBadgeCount()==8;
+  gfx->fillRoundRect(82,302,145,42,11,johto?uiPanel():UI_BAR_OK);
+  gfx->fillRoundRect(239,302,145,42,11,johto?(johtoUnlocked?UI_BAR_OK:UI_TRACK):uiPanel());
+  gfx->setTextSize(2);
+  gfx->setTextColor(johto?uiInk():uiContrastText(UI_BAR_OK)); gfx->setCursor(122,316); gfx->print("KANTO");
+  gfx->setTextColor(johto?uiContrastText(johtoUnlocked?UI_BAR_OK:UI_TRACK):(johtoUnlocked?uiInk():uiSub())); gfx->setCursor(276,316);
+  gfx->print("JOHTO");
 }
 
 void renderCard() {
@@ -6314,8 +6749,8 @@ void renderCard() {
   int navY = 360;
   uint16_t navInk = cardPage == 5 ? dailyTextColor() : uiInk();
   uint16_t navSub = cardPage == 5 ? dailyTextColor() : uiSub();
-  uint16_t prevCol = cardPage > 0 ? navInk : navSub;
-  uint16_t nextCol = cardPage + 1 < CARD_COUNT ? navInk : navSub;
+  uint16_t prevCol = navInk;
+  uint16_t nextCol = navInk;
   gfx->fillRoundRect(76, navY, 56, 42, 12, uiPanel());
   gfx->drawRoundRect(76, navY, 56, 42, 12, prevCol);
   gfx->fillRoundRect(334, navY, 56, 42, 12, uiPanel());
@@ -6360,13 +6795,21 @@ void renderKeyboard() {
   gfx->fillScreen(uiBg());
   gfx->setTextColor(uiInk());
   gfx->setTextSize(2);
-  gfx->setCursor(CX - strlen(T(S_NAME)) * 6, 56);
-  gfx->print(T(S_NAME));
+  const char *keyboardTitle=T(S_NAME);
+#ifdef POKETAMA_TEST_MENU
+  if (testPasswordInput) keyboardTitle="MOT DE PASSE";
+#endif
+  gfx->setCursor(CX - strlen(keyboardTitle) * 6, 56);
+  gfx->print(keyboardTitle);
   // buffer actual
   gfx->fillRoundRect(83, 84, 300, 40, 8, uiPanel());
   gfx->drawRoundRect(83, 84, 300, 40, 8, uiInk());
   gfx->setTextSize(3);
   gfx->setCursor(95, 94);
+#ifdef POKETAMA_TEST_MENU
+  if (testPasswordInput && nameLen) { for(uint8_t i=0;i<nameLen;i++) gfx->print('*'); }
+  else
+#endif
   gfx->print(nameLen ? nameBuf : "_");
 
   for (int i = 0; i < 30; i++) {
@@ -6398,6 +6841,17 @@ void keyboardTap(int16_t x, int16_t y) {
     if (nameLen) nameBuf[--nameLen] = 0;
     keyboardDirty = true;
   } else if (i == 29) {  // OK
+#ifdef POKETAMA_TEST_MENU
+    if (testPasswordInput) {
+      testPasswordRejected=strcmp(nameBuf,"MOMO")!=0;
+      if (!testPasswordRejected) pet.testSession=true;
+      testPasswordInput=false;
+      kbOpen=false;
+      helpDirty=true;
+      lockTouchBrief();
+      return;
+    }
+#endif
     pet.rename(nameBuf);
     kbOpen = false;
     cardDirty = true;
@@ -6534,10 +6988,9 @@ void renderGallery() {
     const DexEntry &d = DEX_TBL[galleryDetail];
     bool reg = pet.isRegistered(galleryDetail);
     bool caught = pet.isCaught(galleryDetail);
-    bool known = reg || caught;
+    bool known = shinyDexMode ? pet.isShinyRegistered(galleryDetail) : (reg || caught);
     char head[24];
-    snprintf(head, sizeof(head), "N.%03u %s%s", displayedDexNumber(galleryDetail),
-             pet.isShinyRegistered(galleryDetail) ? "*" : "", known ? dexName(galleryDetail) : "???");
+    snprintf(head, sizeof(head), "N.%03u %s", displayedDexNumber(galleryDetail), known ? dexName(galleryDetail) : "???");
     gfx->setTextColor(UI_WHITE);
     int glen = strlen(head);
     int gts = (glen <= 13) ? 3 : 2;  // auto-encoge nombres largos (no caben a t3)
@@ -6556,7 +7009,7 @@ void renderGallery() {
       // animado y a color si se conoce; silueta estatica si no (estilo "?")
       drawPmdActM(galleryPmd, PMD_IDLE, CX, 300, known ? millis() : 0, true, !known, 6, galleryDetail);
     } else {
-      const uint8_t *t = thumbs.get(galleryDetail);
+      const uint8_t *t = (shinyDexMode ? shinyThumbs : thumbs).get(galleryDetail);
       if (t) drawThumb(t, CX - GAL_CELL, 135, 4, !known);
     }
     // Bouton RETOUR vers la grille Pokédex.
@@ -6601,26 +7054,21 @@ void renderGallery() {
   drawPokedexShell(false);
   gfx->setTextColor(UI_WHITE);
   gfx->setTextSize(3);
-  gfx->setCursor(CX - 7 * 9, 28);
-  gfx->print("POKEDEX");
+  const char *dexTitle=shinyDexMode ? "SHINYDEX" : "POKEDEX";
+  gfx->setCursor(CX - (int)strlen(dexTitle) * 9, 28);
+  gfx->print(dexTitle);
 
   for (int r = 0; r < GAL_ROWS; r++) {
     for (int c = 0; c < GAL_COLS; c++) {
       int16_t dex = galleryDexAt(galleryPage * GAL_PAGE_SIZE + r * GAL_COLS + c);
       if (dex <= 0) continue;
       int x = GAL_X + c * GAL_CELL, y = GAL_Y + r * GAL_CELL;
-      const uint8_t *t = thumbs.get(dex);
+      const uint8_t *t = (shinyDexMode ? shinyThumbs : thumbs).get(dex);
       if (t) {
         bool reg = pet.isRegistered(dex);
         bool caught = pet.isCaught(dex);
-        bool known = reg || caught;
+        bool known = shinyDexMode ? pet.isShinyRegistered(dex) : (reg || caught);
         drawThumb(t, x, y, 2, !known);
-        if (pet.isShinyRegistered(dex)) {
-          gfx->setTextColor(UI_BAR_WARN);
-          gfx->setTextSize(2);
-          gfx->setCursor(x + 62, y + 4);
-          gfx->print("*");
-        }
       } else {
         char num[6];
         snprintf(num, sizeof(num), "%d", dex);
@@ -6636,8 +7084,9 @@ void renderGallery() {
   // knownDexCount additionne les rencontres enregistrées et les captures sans
   // confondre ce total avec caughtCount().
   char seenText[28];
-  snprintf(seenText,sizeof(seenText),"%s %u/%u",pokedexSeenLabel(),
-           (unsigned)pet.knownDexCount(),(unsigned)DEX_COUNT);
+  unsigned dexTotal=pet.knownDexCount();
+  if(shinyDexMode) { dexTotal=0; for(int16_t d=1;d<=DEX_COUNT;d++) if(pet.isShinyRegistered(d)) dexTotal++; }
+  snprintf(seenText,sizeof(seenText),"%s %u/%u",shinyDexMode?"SHINY":pokedexSeenLabel(),dexTotal,(unsigned)DEX_COUNT);
   gfx->fillRoundRect(142,314,182,34,11,uiPanel());
   gfx->drawRoundRect(142,314,182,34,11,uiLine());
   gfx->setTextColor(uiInk()); gfx->setTextSize(2);
@@ -6676,7 +7125,7 @@ void renderGallery() {
 
 void galleryTap(int16_t x, int16_t y) {
   if (galleryDetail) {
-    bool known=pet.isRegistered(galleryDetail)||pet.isCaught(galleryDetail);
+    bool known=shinyDexMode ? pet.isShinyRegistered(galleryDetail) : (pet.isRegistered(galleryDetail)||pet.isCaught(galleryDetail));
     if(galleryInfoOpen) {
       if(x>=120 && x<=346 && y>=306 && y<=370) {
         galleryInfoOpen=false;
@@ -6778,9 +7227,9 @@ void galleryTap(int16_t x, int16_t y) {
   galleryDetail = dex;
   galleryInfoOpen = false;
   spriteAuditShiny = false;
-  galleryPmd.load(dex, false);
+  galleryPmd.load(dex, shinyDexMode);
   sfxPlay(SFX_MENU);
-  if (pet.isRegistered(dex) || pet.isCaught(dex)) speciesChirpPlay(dex);
+  if (shinyDexMode ? pet.isShinyRegistered(dex) : (pet.isRegistered(dex) || pet.isCaught(dex))) speciesChirpPlay(dex);
 }
 
 void drawBattery() {
